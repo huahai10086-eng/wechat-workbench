@@ -1,0 +1,164 @@
+/* ==========================================================================
+   微信数据工作台 · 获奖级设计系统 Token (Design Tokens v2)
+   克制、干净、温润、高可读中文排版，同时覆盖浅色 / 深色 / 跟随系统与动态强调色
+   ========================================================================== */
+
+:root,
+html[data-theme="light"] {
+  --accent: #07c160;
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, #000000);
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --accent-medium: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 30%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 36%, transparent);
+
+  /* 四层空间表面（贴合 macOS 桌面阅读层次） */
+  --bg-rail: #ebebed;
+  --bg-sidebar: #f6f6f7;
+  --bg-sidebar-hover: rgba(0, 0, 0, 0.045);
+  --bg-sidebar-active: rgba(0, 0, 0, 0.085);
+  --bg-input: #ebecef;
+  --bg-canvas: #f2f3f5;
+  --bg-header: rgba(245, 246, 248, 0.88);
+  --bg-page: #f3f4f6;
+  --bg-card: #ffffff;
+  --bg-subtle: #f8f9fb;
+  --bg-elevated: #ffffff;
+  --bg-glass: rgba(255, 255, 255, 0.86);
+  --bg-drawer: #f8f9fa;
+
+  /* 线条层次 */
+  --border-subtle: rgba(15, 23, 42, 0.055);
+  --border-default: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.15);
+
+  /* 文字层次 */
+  --text-primary: #141619;
+  --text-secondary: #525866;
+  --text-tertiary: #8a909e;
+  --text-on-accent: #ffffff;
+
+  /* 聊天气泡 */
+  --bubble-self-bg: #95ec69;
+  --bubble-self-text: #111812;
+  --bubble-self-border: rgba(0, 0, 0, 0.04);
+  --bubble-other-bg: #ffffff;
+  --bubble-other-text: #141619;
+  --bubble-other-border: rgba(15, 23, 42, 0.06);
+  --quote-bg: rgba(15, 23, 42, 0.045);
+
+  /* 语义色 */
+  --danger: #e5484d;
+  --danger-soft: rgba(229, 72, 77, 0.11);
+  --warning: #d97706;
+  --warning-soft: rgba(217, 119, 6, 0.12);
+  --info: #2563eb;
+  --info-soft: rgba(37, 99, 235, 0.11);
+  --badge-red: #fa5151;
+  --folder-sub: #2782d7;
+  --folder-srv: #e68a00;
+
+  /* 阴影阶梯 */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.055), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.085), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 20px 48px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.06);
+  --overlay-mask: rgba(10, 12, 16, 0.44);
+
+  /* 年度报告社论级氛围 */
+  --editorial-bg: linear-gradient(155deg, #fbfaf8 0%, #f3efe8 52%, #f6f7f9 100%);
+  --editorial-gold: #9a7b4f;
+  --editorial-card: rgba(255, 255, 255, 0.84);
+}
+
+html[data-theme="dark"] {
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-medium: color-mix(in srgb, var(--accent) 24%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 38%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 44%, transparent);
+
+  /* 深邃温润石墨层次（拒绝死黑刺眼） */
+  --bg-rail: #131417;
+  --bg-sidebar: #191b1f;
+  --bg-sidebar-hover: rgba(255, 255, 255, 0.055);
+  --bg-sidebar-active: rgba(255, 255, 255, 0.1);
+  --bg-input: #23262c;
+  --bg-canvas: #121316;
+  --bg-header: rgba(22, 24, 28, 0.88);
+  --bg-page: #121316;
+  --bg-card: #1b1d22;
+  --bg-subtle: #22252b;
+  --bg-elevated: #23262d;
+  --bg-glass: rgba(28, 30, 36, 0.86);
+  --bg-drawer: #181a1e;
+
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --border-default: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  --text-primary: #eceef2;
+  --text-secondary: #9ca3af;
+  --text-tertiary: #68707e;
+  --text-on-accent: #ffffff;
+
+  --bubble-self-bg: #256f44;
+  --bubble-self-text: #f3fbf6;
+  --bubble-self-border: rgba(255, 255, 255, 0.08);
+  --bubble-other-bg: #22252c;
+  --bubble-other-text: #eceef2;
+  --bubble-other-border: rgba(255, 255, 255, 0.06);
+  --quote-bg: rgba(255, 255, 255, 0.06);
+
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.16);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.16);
+  --badge-red: #fa5151;
+  --folder-sub: #2563eb;
+  --folder-srv: #d97706;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.34);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.65);
+  --overlay-mask: rgba(0, 0, 0, 0.68);
+
+  --editorial-bg: linear-gradient(155deg, #171615 0%, #1f1c18 52%, #14161a 100%);
+  --editorial-gold: #d4b483;
+  --editorial-card: rgba(30, 31, 36, 0.86);
+}
+
+:root {
+  /* 统一字体栈 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif SC", Georgia, "Times New Roman", serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+  /* 统一圆角阶梯 */
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 9999px;
+
+  /* 统一动效曲线 */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 140ms;
+  --dur-base: 200ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
