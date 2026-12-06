@@ -7,7 +7,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { apiGet, apiPost, registerLockedHandler, setAuthToken } from '../api/client';
+import { apiGet, apiPost, errorActions, errorTitle, registerLockedHandler, setAuthToken } from '../api/client';
+import type { HealthAction } from '../types/health';
 import type {
   AccountItem,
   AuthStatusResponse,
@@ -118,6 +119,8 @@ interface WorkbenchContextValue {
   sessionQuery: string;
   setSessionQuery: (q: string) => void;
   reloadSessions: (silent?: boolean) => Promise<void>;
+  /** 数据位置修好/同步完成后立刻重拉 status、账号、会话并通知各页面刷新。 */
+  reloadWorkbenchData: () => Promise<void>;
 
   // 当前选中聊天会话
   selectedTalker: string | null;
@@ -173,7 +176,12 @@ interface WorkbenchContextValue {
   lockWorkbenchNow: () => Promise<void>;
 
   toastMessage: string | null;
+  toastActions: HealthAction[];
   showToast: (msg: string, durationMs?: number) => void;
+  /** 统一错误展示：只显示 error.title + error.actions，绝不显示异常原文。 */
+  showError: (err: unknown, fallback?: string) => void;
+  /** 同步/取钥匙等结束时递增，体检条据此刷新 health。 */
+  keyWizardDoneTick: number;
 }
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
@@ -247,6 +255,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [contactMomentsTarget, setContactMomentsTarget] = useState<ContactMomentsTarget | null>(null);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastActions, setToastActions] = useState<HealthAction[]>([]);
+  const [keyWizardDoneTick, setKeyWizardDoneTick] = useState(0);
   const toastTimerRef = useRef<number | null>(null);
   const syncingRef = useRef(false);
   const autoSelectedRef = useRef(false);
@@ -256,15 +266,30 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     (workbenchStatus?: StatusResponse, initialSessions?: SessionItem[]) => void
   >(() => {});
 
-  const showToast = useCallback((msg: string, durationMs = 2600) => {
+  const showToastWithActions = useCallback((msg: string, actions: HealthAction[], durationMs: number) => {
     setToastMessage(msg);
+    setToastActions(actions);
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
+      setToastActions([]);
     }, durationMs);
   }, []);
+
+  const showToast = useCallback(
+    (msg: string, durationMs = 2600) => showToastWithActions(msg, [], durationMs),
+    [showToastWithActions],
+  );
+
+  const showError = useCallback(
+    (err: unknown, fallback?: string) => {
+      const actions = errorActions(err).filter((a) => a.kind !== 'none');
+      showToastWithActions(errorTitle(err, fallback), actions, actions.length ? 6000 : 3200);
+    },
+    [showToastWithActions],
+  );
 
   const applyDomTheme = useCallback((mode: ThemeMode, accent: string) => {
     let resolved: 'light' | 'dark' = mode === 'dark' ? 'dark' : 'light';
@@ -415,7 +440,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       } catch (err) {
         if (!silent) {
-          setSessionsError(err instanceof Error ? err.message : '读取会话列表失败');
+          setSessionsError(errorTitle(err, '会话列表没读出来，稍后再试一次'));
         }
       } finally {
         if (!silent) setSessionsLoading(false);
@@ -437,6 +462,12 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Ignore
     }
   }, []);
+
+  const reloadWorkbenchData = useCallback(async () => {
+    await Promise.all([refreshStatus(), refreshAccounts(), loadUncollapsedBaseline()]);
+    await reloadSessions(true);
+    setSyncTick((x) => x + 1);
+  }, [refreshStatus, refreshAccounts, loadUncollapsedBaseline, reloadSessions]);
 
   const bootAfterUnlock = useCallback(async () => {
     setIsLocked(false);
@@ -567,12 +598,12 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSyncTick((x) => x + 1);
       showToast(`同步检查完成（更新 ${res.result?.synced_count ?? 0} 个数据库）`);
     } catch (err) {
-      showToast(`同步失败：${err instanceof Error ? err.message : '未知异常'}`);
+      showError(err, '这次同步没成功，稍后再试一次');
     } finally {
       syncingRef.current = false;
       setIsSyncing(false);
     }
-  }, [refreshStatus, reloadSessions, showToast]);
+  }, [refreshStatus, reloadSessions, showError, showToast]);
 
   const saveSettingsPatch = useCallback(
     async (patch: Partial<WorkbenchSettings>, silent = false): Promise<boolean> => {
@@ -591,12 +622,12 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return false;
       } catch (err) {
         if (!silent) {
-          showToast(err instanceof Error ? err.message : '保存设置失败');
+          showError(err, '设置没保存上，再试一次');
         }
         return false;
       }
     },
-    [applyDomTheme, settings, showToast],
+    [applyDomTheme, settings, showError, showToast],
   );
 
   const toggleQuickTheme = useCallback(async () => {
@@ -619,7 +650,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return { ok: false, error: '密码不正确' };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : '解锁失败' };
+        return { ok: false, error: errorTitle(err, '没能解锁，再试一次') };
       }
     },
     [bootAfterUnlock],
@@ -635,7 +666,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return { ok: false, error: 'Touch ID 未通过验证' };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Touch ID 验证失败' };
+      return { ok: false, error: errorTitle(err, '指纹验证没通过，可以改用密码') };
     }
   }, [bootAfterUnlock]);
 
@@ -645,9 +676,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setAuthToken('');
       setIsLocked(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '锁屏请求失败');
+      showError(err, '没能锁定，再试一次');
     }
-  }, [showToast]);
+  }, [showError]);
 
   const openLightbox = useCallback((images: LightboxImageItem[], index = 0) => {
     if (!images.length) return;
@@ -778,13 +809,13 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return false;
       } catch (err) {
-        showToast(`切换账号失败：${err instanceof Error ? err.message : '未知异常'}`);
+        showError(err, '账号没切过去，再试一次');
         return false;
       } finally {
         setSwitchingAccountWxid(null);
       }
     },
-    [applyExternalAccountSnapshot, currentAccountWxid, showToast, switchingAccountWxid],
+    [applyExternalAccountSnapshot, currentAccountWxid, showError, showToast, switchingAccountWxid],
   );
 
   const deleteAccount = useCallback(
@@ -807,11 +838,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return false;
       } catch (err) {
-        showToast(`删除账号失败：${err instanceof Error ? err.message : '未知异常'}`);
+        showError(err, '账号没移除成功，再试一次');
         return false;
       }
     },
-    [applyExternalAccountSnapshot, showToast],
+    [applyExternalAccountSnapshot, showError, showToast],
   );
 
   const openKeyWizard = useCallback((targetWxid = '') => {
@@ -832,6 +863,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const closeKeyWizard = useCallback(() => {
     setKeyWizardOpen(false);
+    setKeyWizardDoneTick((x) => x + 1);
   }, []);
 
   const openAgentWithScope = useCallback((talker: string) => {
@@ -890,6 +922,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       sessionQuery,
       setSessionQuery,
       reloadSessions,
+      reloadWorkbenchData,
       selectedTalker,
       selectedDisplayName,
       targetChatDate,
@@ -930,6 +963,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unlockWithTouchId,
       lockWorkbenchNow,
       toastMessage,
+      toastActions,
+      showError,
+      keyWizardDoneTick,
       showToast,
     }),
     [
@@ -965,6 +1001,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       sessionFilter,
       sessionQuery,
       reloadSessions,
+      reloadWorkbenchData,
       selectedTalker,
       selectedDisplayName,
       targetChatDate,
@@ -1001,6 +1038,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unlockWithTouchId,
       lockWorkbenchNow,
       toastMessage,
+      toastActions,
+      showError,
+      keyWizardDoneTick,
       showToast,
     ],
   );

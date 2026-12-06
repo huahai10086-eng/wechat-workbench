@@ -4,14 +4,19 @@
 提供 RESTful API，驱动桌面 GUI 客户端，零外部框架依赖。
 """
 
+import argparse
 import csv
+import errno
 import http.cookies
 import json
+import logging
 import mimetypes
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -21,6 +26,42 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+def parse_startup_args():
+    cli = argparse.ArgumentParser(description="微信数据工作台本地 Web 服务")
+    cli.add_argument("port_pos", nargs="?", type=int, default=None, help="监听端口（兼容位置参数）")
+    cli.add_argument("--port", type=int, default=None, help="监听端口（默认 28765，0 为自动分配）")
+    cli.add_argument("--demo", action="store_true", help="使用内存/临时目录生成的虚构演示数据启动，不读取电脑微信")
+    cli.add_argument("--data", type=Path, default=None, help="指定可读 SQLite 副本目录以只读方式浏览")
+    parsed = cli.parse_args()
+
+    if parsed.demo and parsed.data is not None:
+        raise SystemExit("不能同时指定 --demo 与 --data")
+
+    return parsed
+
+
+# Set the isolated paths before any Workbench imports resolve their defaults.
+if __name__ == "__main__":
+    startup_args = parse_startup_args()
+    if startup_args.demo or startup_args.data is not None:
+        if startup_args.data is not None:
+            startup_args.data = startup_args.data.expanduser().resolve()
+        isolated_workspace = tempfile.TemporaryDirectory(prefix="wechat-workbench-local-")
+        workspace_root = Path(isolated_workspace.name)
+        os.environ.update({
+            "WECHAT_KEY_OFFLINE_ONLY": "1",
+            "WECHAT_SKIP_LEGACY_DEV_PROBE": "1",
+            "WECHAT_REAL_USER_HOME": str(workspace_root / "home"),
+            "WECHAT_WORKBENCH_DATA_DIR": str(workspace_root),
+            "WECHAT_CONFIG_PATH": str(workspace_root / "config.json"),
+            "WECHAT_DECRYPTED_DIR": str(startup_args.data or workspace_root / "decrypted"),
+            "WECHAT_EXPORTS_DIR": str(workspace_root / "exports"),
+            "WECHAT_WORKBENCH_STATE_DB": str(workspace_root / "exports" / "workbench_state.sqlite"),
+            "WECHAT_KB_OUTPUT_DIR": str(workspace_root / "exports" / "knowledge_drafts"),
+            "WECHAT_WORKBENCH_FDA_PROBE_PATH": str(workspace_root / "fda"),
+        })
+
 
 # 添加工程根目录及 lib 依赖库到 sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -35,6 +76,7 @@ from exporter import WeChatExporter
 from parser import WeChatParser
 from modules.account_manager import (
     AccountManager,
+    InMemoryKeychainBackend,
     KeychainBackend,
     resolve_default_config_path,
     resolve_default_decrypted_dir,
@@ -43,8 +85,13 @@ from modules.account_manager import (
 from modules.ai_service import AIService
 from modules.analytics_engine import AnalyticsEngine
 from modules.crm_profiler import CRMProfiler
+from modules.data_paths import default_app_support_dir, read_env_state, workbench_port
+from modules.data_root import heal_data_root
+from modules.diagnostic_exporter import export_diagnostic_bundle
 from modules.group_intel import GroupIntel
-from modules.key_manager import preflight_check, setup_key_and_sync
+from modules.health import collect_health, health_runtime
+from modules.health_service import FDA_ERROR_CODES, build_preflight_checks, DEVTOOLS_SETTINGS
+from modules.key_manager import detect_logged_in_wechat_account, preflight_check, probe_fda_state, setup_key_and_sync
 from modules.knowledge_extractor import KnowledgeExtractor
 from modules.macos_bridge import (
     authenticate_touch_id,
@@ -56,6 +103,10 @@ from modules.moments_browser import MomentsBrowser
 from modules.resource_manager import ResourceManager
 from modules.shard_index import discover_shards_in_dir
 from modules.sync_engine import SyncEngine
+from modules.user_messages import (
+    KNOWN_ERROR_CODES, PRIVACY_FDA_URL, SOFTWARE_UPDATE_URL, STORAGE_SETTINGS_URL,
+    contract_actions, explain,
+)
 from modules.workbench_settings import WorkbenchStateStore
 from modules.wordcloud_filter import BLACKLIST_CONFIG_PATH
 
@@ -72,6 +123,22 @@ KB_EXPORTS_DIR = Path(
 )
 MAX_REQUEST_BYTES = 512 * 1024
 SUPPORTED_EXPORT_FORMATS = {"html", "md", "csv", "json", "txt", "xlsx"}
+LOGGER = logging.getLogger(__name__)
+WECHAT_APP = "/Applications/WeChat.app"
+SETTINGS_URLS = {PRIVACY_FDA_URL, DEVTOOLS_SETTINGS, SOFTWARE_UPDATE_URL, STORAGE_SETTINGS_URL}
+HTTP_ERROR_CODES = {
+    400: "INVALID_ARGUMENT", 401: "AUTH_FAILED", 403: "SCOPE_DENIED", 404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED", 413: "REQUEST_TOO_LARGE", 415: "UNSUPPORTED_MEDIA_TYPE",
+    423: "APP_LOCKED", 501: "METHOD_NOT_ALLOWED", 503: "SERVICE_UNAVAILABLE",
+}
+
+
+def _database_is_busy(exc: sqlite3.OperationalError) -> bool:
+    # sqlite_errorcode is only available starting in Python 3.11.
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xFF in (5, 6)  # SQLITE_BUSY / SQLITE_LOCKED
+    return "database is locked" in str(exc).lower() or "database table is locked" in str(exc).lower()
 
 
 def bounded_int(value, default: int, minimum: int, maximum: int) -> int:
@@ -364,17 +431,40 @@ class WeChatAPIServer:
     ):
         self.config_path = Path(config_path) if config_path is not None else Path(CONFIG_PATH)
         self.base_decrypted_dir = (
-            Path(base_decrypted_dir) if base_decrypted_dir is not None else Path(DEC_DIR)
+            Path(base_decrypted_dir) if base_decrypted_dir is not None
+            else self.config_path.parent / "decrypted" if config_path is not None
+            else Path(DEC_DIR)
         )
         self.base_exports_dir = (
-            Path(base_exports_dir) if base_exports_dir is not None else Path(EXPORTS_DIR)
+            Path(base_exports_dir) if base_exports_dir is not None
+            else self.config_path.parent / "exports" if config_path is not None
+            else Path(EXPORTS_DIR)
         )
+        # 只在默认根目录启动时自动尝试修复，显式路径由调用方决定。
+        if (
+            config_path is None
+            and not self.config_path.exists()
+            and os.environ.get("WECHAT_SKIP_LEGACY_DEV_PROBE", "").strip() != "1"
+            and os.environ.get("WECHAT_CONFIG_PATH", "").strip() == ""
+        ):
+            healed = heal_data_root(code_root=PROJECT_ROOT, current_data_root=self.config_path.parent)
+            if healed.get("healed"):
+                healed_root = Path(healed["data_root"])
+                self.config_path = healed_root / "config.json"
+                if base_decrypted_dir is None:
+                    self.base_decrypted_dir = healed_root / "decrypted"
+                if base_exports_dir is None:
+                    self.base_exports_dir = healed_root / "exports"
+        if base_exports_dir is None and not self.config_path.parent.is_dir():
+            self.base_exports_dir = default_app_support_dir() / "exports"
         self.keychain_backend = keychain_backend
         self._explicit_state_db_path = Path(state_db_path) if state_db_path is not None else None
         self._ctx_lock = threading.RLock()
         self._contexts: Dict[str, _AccountServerContext] = {}
         self._wizard_jobs_lock = threading.Lock()
         self._wizard_jobs: Dict[str, Dict[str, Any]] = {}
+        self._repair_sync_thread: Optional[threading.Thread] = None
+        self._sync_outcomes: Dict[str, Tuple[str, str]] = {}
 
         self.account_manager = AccountManager(
             config_path=self.config_path,
@@ -403,6 +493,7 @@ class WeChatAPIServer:
 
         self._scheduler_started = False
         self._session_ts_baseline: Dict[Tuple[str, str], int] = {}
+        self._last_sync_error_code: Optional[str] = None
 
     def _state_db_for_record(self, rec: Dict[str, Any]) -> Path:
         if bool(rec.get("isLegacyRoot", False)):
@@ -537,9 +628,9 @@ class WeChatAPIServer:
         return self.resolve_current_context()
 
     def switch_active_account(self, account_query: str) -> Dict[str, Any]:
-        switched_pub = self.account_manager.switch_account(account_query)
-        target_wxid = switched_pub["wxid"]
         with self._ctx_lock:
+            switched_pub = self.account_manager.switch_account(account_query, manual=True)
+            target_wxid = switched_pub["wxid"]
             self._last_config_sig = self._stat_config_sig()
             ctx = self._get_or_create_context(target_wxid)
             ctx.parser._ensure_fresh_metadata()
@@ -547,6 +638,116 @@ class WeChatAPIServer:
         self._prewarm_moments()
         self._prewarm_analytics()
         return switched_pub
+
+    def try_auto_follow_logged_in_account(self, logged_in_wxid: Optional[str] = None) -> Dict[str, Any]:
+        """仅跟随已配置且尚未手动固定的账号。"""
+        manager = self.account_manager
+        if not self.config_path.is_file():
+            return {"followed": False, "reason": "not_configured"}
+        if manager.is_account_user_selected():
+            return {"followed": False, "reason": "user_explicitly_selected"}
+        eff_wxid = str(logged_in_wxid or "").strip()
+        if not eff_wxid:
+            live = detect_logged_in_wechat_account()
+            eff_wxid = str(live.get("wxid") or "").strip() if live.get("logged_in") else ""
+        with self._ctx_lock:
+            if manager is not self.account_manager:
+                return {"followed": False}
+            res = manager.follow_logged_in_account_if_unselected(eff_wxid)
+            if res.get("followed"):
+                target_wxid = str(res.get("current_account") or "").strip()
+                self._last_config_sig = self._stat_config_sig()
+                ctx = self._get_or_create_context(target_wxid or None)
+                ctx.parser._ensure_fresh_metadata()
+                self._sync_active_attributes(ctx)
+        return res
+
+    def heal_and_rebind_data_root(self, extra_candidates: Optional[List[Path]] = None) -> Dict[str, Any]:
+        """F10 一键修复数据路径并热重载服务上下文。"""
+        res = heal_data_root(
+            code_root=PROJECT_ROOT,
+            current_data_root=self.config_path.parent,
+            extra_candidates=extra_candidates,
+        )
+        if res.get("healed"):
+            new_root = Path(res["data_root"])
+            with self._ctx_lock:
+                self.config_path = new_root / "config.json"
+                self.base_decrypted_dir = new_root / "decrypted"
+                self.base_exports_dir = new_root / "exports"
+                self.account_manager = AccountManager(
+                    config_path=self.config_path,
+                    base_decrypted_dir=self.base_decrypted_dir,
+                    base_exports_dir=self.base_exports_dir,
+                    keychain_backend=self.keychain_backend,
+                    read_only=False,
+                )
+                if self.config_path.exists():
+                    self.account_manager.ensure_migrated()
+                if self._explicit_state_db_path is None and not os.environ.get("WECHAT_WORKBENCH_STATE_DB"):
+                    self.auth_store = WorkbenchStateStore(self.base_exports_dir / "workbench_state.sqlite")
+                self._contexts.clear()
+                self._sync_outcomes.clear()
+                self._last_config_sig = self._stat_config_sig()
+                ctx = self._get_or_create_context(None)
+                self._sync_active_attributes(ctx)
+        return res
+
+    def repair_data_root(self) -> dict:
+        with self._ctx_lock:
+            if self._repair_sync_thread and self._repair_sync_thread.is_alive():
+                return {"ok": True, "data_root": str(self.config_path.parent), "sync_started": True}
+            result = self.heal_and_rebind_data_root()
+            if not result["healed"]:
+                return {"ok": False, "data_root": result["data_root"], "sync_started": False}
+            ctx = self._active_ctx
+            if ctx.sync_engine is None:
+                return {"ok": True, "data_root": result["data_root"], "sync_started": False}
+
+            def sync_repaired_root():
+                try:
+                    self.sync_context(ctx, force=False)
+                except Exception:
+                    LOGGER.exception("修复数据目录后同步未完成")
+
+            self._repair_sync_thread = threading.Thread(target=sync_repaired_root, daemon=True, name="repair-sync")
+            self._repair_sync_thread.start()
+            return {"ok": True, "data_root": result["data_root"], "sync_started": True}
+
+    def sync_context(self, ctx: _AccountServerContext, *, force: bool) -> dict:
+        code = ""
+        updated_at = ""
+        try:
+            if not ctx.config_path.is_file() or not (ctx.sync_engine.db_root.is_dir()):
+                raise FileNotFoundError(ctx.config_path)
+            result = ctx.sync_engine.sync(force=force)
+            if result.get("errors"):
+                code = "SYNC_FAILED"
+                LOGGER.warning("同步未完成: %r", result["errors"])
+            else:
+                updated_at = result.get("timestamp", "")
+            if force or result.get("has_updates"):
+                with self._ctx_lock:
+                    if ctx is self._active_ctx:
+                        self.refresh_parser()
+            return result
+        except FileNotFoundError:
+            code = "DATA_ROOT_NOT_FOUND"
+            raise
+        except PermissionError:
+            code = FDA_ERROR_CODES.get(probe_fda_state(), "FDA_DENIED")
+            raise
+        except sqlite3.OperationalError as exc:
+            code = "DB_LOCKED" if _database_is_busy(exc) else "SYNC_FAILED"
+            raise
+        except Exception:
+            code = "SYNC_FAILED"
+            raise
+        finally:
+            with self._ctx_lock:
+                if ctx.config_path == self.config_path:
+                    previous_time = self._sync_outcomes.get(ctx.wxid, ("", ""))[1]
+                    self._sync_outcomes[ctx.wxid] = (code, updated_at or previous_time)
 
     def reload_after_key_setup(self, wxid: str) -> Dict[str, Any]:
         clean_wxid = str(wxid or "").strip()
@@ -750,6 +951,8 @@ class WeChatAPIServer:
                 print(f"[!] 后台调度轮询异常: {exc}", file=sys.stderr)
 
     def _scheduler_tick(self):
+        if not os.environ.get("WECHAT_KEY_OFFLINE_ONLY"):
+            self.try_auto_follow_logged_in_account()
         ctx = self.resolve_current_context()
         if ctx.sync_engine is None and ctx.wxid and self.config_path.exists():
             ctx.sync_engine = ctx._build_sync_engine()
@@ -757,11 +960,9 @@ class WeChatAPIServer:
         # 0. 后台静默增量同步（含加密库 WAL 已提交帧合并），保证无需人工点同步也能跟进最新会话与朋友圈
         if self.sync_engine is not None:
             try:
-                sync_res = self.sync_engine.sync(force=False)
-                if sync_res.get("has_updates"):
-                    self.refresh_parser()
+                self.sync_context(ctx, force=False)
             except Exception:
-                pass
+                LOGGER.exception("后台同步未完成")
 
         settings = self.state_store.get_public_settings()
         now = int(time.time())
@@ -868,6 +1069,21 @@ class WeChatAPIServer:
         task["lastFiles"] = exported_files
         return task
 
+    def build_health_payload(self, server_port: Optional[int] = None) -> Dict[str, Any]:
+        with self._ctx_lock:
+            wxid = self.account_manager.resolve_account_record().get("wxid", "")
+            code, updated_at = self._sync_outcomes.get(wxid, ("", ""))
+            runtime = dict(
+                config_path=self.config_path, base_decrypted_dir=self.base_decrypted_dir,
+                base_exports_dir=self.base_exports_dir, service_port=server_port, service_running=True,
+                last_sync_error=code, sync_updated_at=updated_at, keychain_backend=self.keychain_backend,
+            )
+        token = health_runtime.set(runtime)
+        try:
+            return collect_health()
+        finally:
+            health_runtime.reset(token)
+
     def build_preflight_payload(self) -> Dict[str, Any]:
         pf = preflight_check(config_path=self.config_path, keychain_backend=self.keychain_backend)
         acct_bundle = self.account_manager.list_accounts_public()
@@ -894,6 +1110,8 @@ class WeChatAPIServer:
         pf["configured_accounts"] = acct_bundle.get("accounts", [])
         pf["current_account"] = acct_bundle.get("current_account", "")
         pf["keychain_available"] = acct_bundle.get("keychain_available", True)
+        signing = read_env_state().get("signing")
+        pf["checks"] = build_preflight_checks(pf, signing if isinstance(signing, dict) else {})
         return pf
 
     def start_or_run_key_setup(
@@ -969,6 +1187,7 @@ class WeChatAPIServer:
                         self._wizard_jobs[job_id]["reloaded"] = True
                         self._wizard_jobs[job_id]["result"] = res
             except Exception as exc:
+                LOGGER.exception("连接微信的后台任务未完成")
                 with self._wizard_jobs_lock:
                     if job_id in self._wizard_jobs:
                         self._wizard_jobs[job_id]["finished"] = True
@@ -1002,12 +1221,13 @@ class WeChatAPIServer:
             except OSError:
                 pass
             if job.get("error"):
+                message = explain(file_ev.get("error_code") or "SHADOW_ATTACH_FAILED")["title"]
                 return {
                     "status": "error",
                     "job_id": job_id,
                     "phase": file_ev.get("phase") or "error",
-                    "error": job["error"],
-                    "message": job["error"],
+                    "error": message,
+                    "message": message,
                 }
             try:
                 init_sessions = self.parser.list_sessions(limit=200, collapse_biz=True)
@@ -1023,11 +1243,15 @@ class WeChatAPIServer:
                 "initial_sessions": init_sessions,
             }
 
+        message = file_ev.get("message") or "正在连接电脑微信…"
+        if any(token in message.lower() for token in ("traceback", "errno", "eperm", "eacces", "enoent")):
+            LOGGER.warning("连接微信的进度日志: %r", message)
+            message = explain(file_ev.get("error_code") or "SHADOW_ATTACH_FAILED")["title"]
         return {
             "status": "running",
             "job_id": job_id,
             "phase": file_ev.get("phase") or "preparing",
-            "message": file_ev.get("message") or "正在连接电脑微信…",
+            "message": message,
             "timeout_seconds": file_ev.get("timeout_seconds"),
             "deadline_epoch": file_ev.get("deadline_epoch"),
             "waiting_started_epoch": file_ev.get("waiting_started_epoch"),
@@ -1050,6 +1274,21 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
         status_code: int = 200,
         extra_headers: Optional[Dict[str, str]] = None,
     ):
+        if status_code >= 400 and self._is_api_request():
+            raw = data.get("error")
+            if raw:
+                LOGGER.warning("本地接口返回 %s: %r", status_code, raw)
+            code = data.get("code", HTTP_ERROR_CODES.get(status_code, "GENERAL_RETRYABLE"))
+            message = explain(code if code in KNOWN_ERROR_CODES else "GENERAL_RETRYABLE", data.get("error_context"))
+            error = {
+                "code": message["code"], "title": message["title"],
+                "actions": contract_actions(message["actions"]),
+            }
+            if message["detail"]:
+                error["detail"] = message["detail"]
+            data = {"error": error}
+            if status_code == HTTPStatus.LOCKED:
+                data["locked"] = True
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1060,7 +1299,28 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
         for hk, hv in (extra_headers or {}).items():
             self.send_header(str(hk), str(hv))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _is_api_request(self):
+        return bool(getattr(self, "path", "") and self._request_parts()[0].startswith("/api/"))
+
+    def send_error(self, code, message=None, explain=None):
+        if self._is_api_request():
+            self._send_json({}, code)
+        else:
+            super().send_error(code, message, explain)
+
+    def _serve_request(self, handler):
+        try:
+            handler()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception:
+            if not self._is_api_request():
+                raise
+            LOGGER.exception("本地接口处理失败")
+            self._send_json({}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _send_file(
         self,
@@ -1185,6 +1445,9 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "HEAD is not supported"}, HTTPStatus.METHOD_NOT_ALLOWED)
 
     def do_GET(self):
+        self._serve_request(self._get)
+
+    def _get(self):
         path, params = self._request_parts()
 
         # 1. 首页（优先托管 Vite 构建产物 web/dist，未构建时回退 web/static）
@@ -1249,6 +1512,15 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             return
 
         api = API_INSTANCE
+        if path == "/api/health":
+            if not self._check_unlocked(api):
+                self._send_json({}, HTTPStatus.LOCKED)
+            elif hasattr(api, "build_health_payload"):
+                self._send_json(api.build_health_payload(server_port=self.server.server_port))
+            else:
+                self._send_json(collect_health())
+            return
+
         ctx = api.resolve_current_context() if hasattr(api, "resolve_current_context") else api
         state_store = getattr(ctx, "state_store", getattr(api, "state_store", None))
         auth_store = getattr(api, "auth_store", None) or state_store
@@ -1319,7 +1591,7 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "ok", "current_account": getattr(api, "my_wxid", ""), "accounts": [], "count": 0})
             return
 
-        if path == "/api/accounts/preflight":
+        if path in ("/api/preflight", "/api/accounts/preflight"):
             if hasattr(api, "build_preflight_payload"):
                 self._send_json(api.build_preflight_payload())
             else:
@@ -2130,6 +2402,9 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Unknown API endpoint"}, HTTPStatus.NOT_FOUND)
 
     def do_POST(self):
+        self._serve_request(self._post)
+
+    def _post(self):
         path, _ = self._request_parts()
         if not self._is_same_origin_post():
             self._send_json({"error": "Only the local workbench may make write requests"}, HTTPStatus.FORBIDDEN)
@@ -2286,8 +2561,6 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             opened = False
             if os.environ.get("WECHAT_KEY_OFFLINE_ONLY", "").strip().lower() not in ("1", "true", "yes"):
                 try:
-                    import subprocess
-
                     subprocess.Popen(
                         ["/usr/bin/open", target_url],
                         stdout=subprocess.DEVNULL,
@@ -2453,6 +2726,9 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             scope_talker = str(payload.get("scope_talker", "")).strip()[:512]
             thread_id = bounded_int(payload.get("thread_id", 0), 0, 0, 1_000_000_000) or None
             pub = state_store.get_public_settings()
+            if not pub.get("aiEnabled"):
+                self._send_json({"code": "AI_DISABLED"}, HTTPStatus.FORBIDDEN)
+                return
             try:
                 res = api.ai_service.ask_agent(
                     api.parser, state_store, pub, question=question, scope_talker=scope_talker, thread_id=thread_id
@@ -2487,13 +2763,60 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "ok"})
             return
 
+        if path == "/api/repair/data_root":
+            result = api.repair_data_root()
+            if result["ok"]:
+                self._send_json(result)
+            else:
+                self._send_json({"code": "DATA_ROOT_NOT_FOUND"}, HTTPStatus.NOT_FOUND)
+            return
+
+        if path == "/api/actions/open":
+            kind, url = payload.get("kind"), payload.get("url", "")
+            if kind == "open_wechat" and url in ("", WECHAT_APP, "file:///Applications/WeChat.app"):
+                argv = ["/usr/bin/open", "-a", WECHAT_APP]
+            elif kind == "open_settings" and isinstance(url, str) and url in SETTINGS_URLS:
+                argv = ["/usr/bin/open", url]
+            else:
+                self._send_json({}, HTTPStatus.BAD_REQUEST)
+                return
+            if not os.environ.get("WECHAT_KEY_OFFLINE_ONLY"):
+                subprocess.run(argv, check=True, capture_output=True, timeout=5)
+            self._send_json({"ok": True})
+            return
+
+        if path == "/api/diagnostics/export":
+            health_snap = api.build_health_payload(server_port=self.server.server_port)
+            res = export_diagnostic_bundle(
+                config_path=api.config_path,
+                health_override=health_snap,
+                exports_dir=api.exports_dir,
+            )
+            self._send_json({"ok": True, "path": res["zip_path"]})
+            return
+
         if path in ("/api/sync", "/api/decrypt"):
             if req_sync_engine:
                 force = path == "/api/decrypt" or payload.get("force") is True
-                result = req_sync_engine.sync(force=force)
-                # 没有任何库更新时不重建解析器：前端每 6 秒心跳都会调这里，无谓重建会清空各模块的内存缓存
-                if force or result.get("has_updates"):
-                    api.refresh_parser()
+                try:
+                    if hasattr(api, "sync_context"):
+                        result = api.sync_context(ctx, force=force)
+                    else:
+                        result = req_sync_engine.sync(force=force)
+                        if force or result.get("has_updates"):
+                            api.refresh_parser()
+                except FileNotFoundError:
+                    self._send_json({"code": "DATA_ROOT_NOT_FOUND"}, HTTPStatus.NOT_FOUND)
+                    return
+                except PermissionError:
+                    code = FDA_ERROR_CODES.get(probe_fda_state(), "FDA_DENIED")
+                    self._send_json({"code": code, "error_context": {"fda_status": "unauthorized"}}, HTTPStatus.FORBIDDEN)
+                    return
+                except sqlite3.OperationalError as exc:
+                    if _database_is_busy(exc):
+                        self._send_json({"code": "DB_LOCKED"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                        return
+                    raise
                 errors = result.get("errors", [])
                 self._send_json({
                     "status": "ok" if not errors else "partial",
@@ -2502,13 +2825,21 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
                         "synced_count": len(result.get("synced", [])),
                         "files": result.get("synced", []),
                         "skipped": result.get("skipped", []),
-                        "errors": errors,
+                        "errors": [
+                            {"db": item.get("db", ""), "error": explain("SYNC_FAILED")["title"]}
+                            for item in errors
+                        ],
                         "duration_ms": result.get("duration_ms"),
                         "timestamp": result.get("timestamp"),
                     },
                 })
             else:
-                self._send_json({"error": "Sync engine not configured"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                if hasattr(api, "config_path") and not api.config_path.is_file():
+                    with api._ctx_lock:
+                        api._sync_outcomes[""] = ("DATA_ROOT_NOT_FOUND", "")
+                    self._send_json({"code": "DATA_ROOT_NOT_FOUND"}, HTTPStatus.NOT_FOUND)
+                else:
+                    self._send_json({"code": "KEY_ABSENT"}, HTTPStatus.CONFLICT)
             return
 
         if path == "/api/export":
@@ -2650,6 +2981,16 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
         self._send_json({"error": f"Unknown endpoint: {path}"}, HTTPStatus.NOT_FOUND)
 
 
+def bind_server(port: int) -> ThreadingHTTPServer:
+    for candidate in range(port, min(port + 10, 65536)):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", candidate), WeChatRequestHandler)
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+    raise OSError(errno.EADDRINUSE, explain("PORT_IN_USE")["title"])
+
+
 def run_server(
     port: int = 28765,
     config_path: Optional[Path] = None,
@@ -2657,87 +2998,76 @@ def run_server(
     base_exports_dir: Optional[Path] = None,
 ):
     global API_INSTANCE
-    API_INSTANCE = WeChatAPIServer(
-        config_path=config_path,
-        base_decrypted_dir=base_decrypted_dir,
-        base_exports_dir=base_exports_dir,
-    )
-    API_INSTANCE.start_background_scheduler()
-    server_address = ("127.0.0.1", port)
-    httpd = ThreadingHTTPServer(server_address, WeChatRequestHandler)
-    actual_port = httpd.server_port
-    print(f"[*] 微信数据工作台服务已就绪: http://127.0.0.1:{actual_port}", flush=True)
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[!] 服务已停止")
-        httpd.server_close()
+    isolated = any(path is not None for path in (config_path, base_decrypted_dir, base_exports_dir))
+    preferred = port if isolated or port == 0 else workbench_port(port if 0 < port <= 65535 else 28765)
+    with bind_server(preferred) as httpd:
+        API_INSTANCE = WeChatAPIServer(
+            config_path=config_path,
+            base_decrypted_dir=base_decrypted_dir,
+            base_exports_dir=base_exports_dir,
+            keychain_backend=InMemoryKeychainBackend() if isolated else None,
+        )
+        if not isolated and not os.environ.get("WECHAT_KEY_OFFLINE_ONLY"):
+            try:
+                API_INSTANCE.try_auto_follow_logged_in_account()
+            except Exception:
+                LOGGER.exception("启动时检查微信登录账号失败")
+        API_INSTANCE.start_background_scheduler()
+        print(f"[*] 微信数据工作台服务已就绪: http://127.0.0.1:{httpd.server_port}", flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n[!] 服务已停止")
 
 
 if __name__ == "__main__":
-    import argparse
-    import tempfile
-
-    cli = argparse.ArgumentParser(description="微信数据工作台本地 Web 服务")
-    cli.add_argument("port_pos", nargs="?", type=int, default=None, help="监听端口（兼容位置参数）")
-    cli.add_argument("--port", type=int, default=None, help="监听端口（默认 28765，0 为自动分配）")
-    cli.add_argument("--demo", action="store_true", help="使用内存/临时目录生成的虚构演示数据启动，不读取电脑微信")
-    cli.add_argument("--data", type=Path, default=None, help="指定可读 SQLite 副本目录以只读方式浏览")
-    parsed = cli.parse_args()
-    listen_port = parsed.port if parsed.port is not None else (parsed.port_pos if parsed.port_pos is not None else 28765)
-
-    if parsed.demo and parsed.data is not None:
-        raise SystemExit("不能同时指定 --demo 与 --data")
-
-    if parsed.demo:
+    listen_port = startup_args.port if startup_args.port is not None else startup_args.port_pos
+    if listen_port is None:
+        listen_port = 28765
+    if startup_args.demo:
         from demo_data import create_demo_workspace
 
-        os.environ["WECHAT_KEY_OFFLINE_ONLY"] = "1"
-        with tempfile.TemporaryDirectory(prefix="wechat-workbench-demo-") as tmp:
-            ws = create_demo_workspace(Path(tmp))
-            run_server(
-                port=listen_port,
-                config_path=ws["config_path"],
-                base_decrypted_dir=ws["decrypted_dir"],
-                base_exports_dir=ws["exports_dir"],
-            )
-    elif parsed.data is not None:
-        data_dir = parsed.data.expanduser().resolve()
+        ws = create_demo_workspace(workspace_root)
+        run_server(
+            port=listen_port,
+            config_path=ws["config_path"],
+            base_decrypted_dir=ws["decrypted_dir"],
+            base_exports_dir=ws["exports_dir"],
+        )
+    elif startup_args.data is not None:
+        data_dir = startup_args.data
         if not (data_dir / "session.db").is_file():
             raise SystemExit(f"未在目录中找到 session.db：{data_dir}")
-        os.environ["WECHAT_KEY_OFFLINE_ONLY"] = "1"
-        with tempfile.TemporaryDirectory(prefix="wechat-workbench-ro-") as tmp:
-            tmp_root = Path(tmp)
-            exp_dir = tmp_root / "exports"
-            exp_dir.mkdir(parents=True, exist_ok=True)
-            cfg_path = tmp_root / "config.json"
-            cfg_path.write_text(
-                json.dumps(
-                    {
-                        "schemaVersion": 2,
-                        "currentAccount": "wxid_local",
-                        "myWxid": "wxid_local",
-                        "accounts": {
-                            "wxid_local": {
-                                "wxid": "wxid_local",
-                                "label": "本地副本",
-                                "nickname": "本地副本",
-                                "decryptedDir": str(data_dir),
-                                "exportsDir": str(exp_dir),
-                                "isLegacyRoot": True,
-                            }
-                        },
+        exp_dir = workspace_root / "exports"
+        exp_dir.mkdir(parents=True, exist_ok=True)
+        cfg_path = workspace_root / "config.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 2,
+                    "currentAccount": "wxid_local",
+                    "myWxid": "wxid_local",
+                    "accounts": {
+                        "wxid_local": {
+                            "wxid": "wxid_local",
+                            "label": "本地副本",
+                            "nickname": "本地副本",
+                            "decryptedDir": str(data_dir),
+                            "exportsDir": str(exp_dir),
+                            "isLegacyRoot": True,
+                        }
                     },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-            os.chmod(cfg_path, 0o600)
-            run_server(
-                port=listen_port,
-                config_path=cfg_path,
-                base_decrypted_dir=data_dir,
-                base_exports_dir=exp_dir,
-            )
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(cfg_path, 0o600)
+        run_server(
+            port=listen_port,
+            config_path=cfg_path,
+            base_decrypted_dir=data_dir,
+            base_exports_dir=exp_dir,
+        )
     else:
         run_server(listen_port)

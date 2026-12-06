@@ -129,6 +129,7 @@ class ReadOnlyMCPTests(unittest.TestCase):
                 "wechat_list_moments",
                 "wechat_get_moment_image",
                 "wechat_list_favorites",
+                "wechat_health",
             },
         )
 
@@ -153,7 +154,11 @@ class ReadOnlyMCPTests(unittest.TestCase):
 
         for write_tool in ("wechat_sync_databases", "wechat_get_customer_crm", "wechat_get_group_intel"):
             blocked = server.handle_tool_call(write_tool, {"contact_name": "测试联系人", "group_name": "测试"})
-            self.assertIn("只读 MCP", blocked["error"])
+            self.assertEqual(set(blocked), {"error"})
+            self.assertEqual(set(blocked["error"]), {"code", "title"})
+            self.assertEqual(blocked["error"]["code"], "TOOL_NOT_AVAILABLE")
+            self.assertTrue(blocked["error"]["title"])
+            self.assertNotIn("Traceback", str(blocked))
 
     def test_all_record_summary_is_aggregate_only(self):
         server = WeChatMCPServer(read_only=True, decrypted_dir=self.decrypted_dir)

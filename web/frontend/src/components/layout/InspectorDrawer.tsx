@@ -52,6 +52,7 @@ export const InspectorDrawer: React.FC = () => {
     setDrawerTab,
     setDrawerOpen,
     showToast,
+    showError,
   } = useWorkbench();
 
   const [crmLoading, setCrmLoading] = useState(false);
@@ -172,7 +173,7 @@ export const InspectorDrawer: React.FC = () => {
       });
       showToast(res.message || '已另存为知识库 Markdown 草稿');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '保存知识库草稿失败');
+      showError(err, '保存知识库草稿失败');
     }
   };
 

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiPost, setAuthToken } from '../api/client';
 import { SearchableMultiSelect } from '../components/ui/SearchableMultiSelect';
+import { HealthActionButton } from '../components/health/HealthActionButton';
 import { useWorkbench } from '../context/WorkbenchContext';
 import type { ThemeMode, WorkbenchSettings } from '../types/api';
 
@@ -54,6 +55,7 @@ export const SettingsPage: React.FC = () => {
     openKeyWizard,
     accounts,
     showToast,
+    showError,
   } = useWorkbench();
 
   const [section, setSection] = useState<SettingsSection>('appearance');
@@ -103,7 +105,7 @@ export const SettingsPage: React.FC = () => {
       }>('/api/ai/test', {});
       showToast(`中转站连通正常：${res.model} 回复「${res.reply}」(${res.duration_ms}ms)`);
     } catch (err) {
-      showToast(`连通测试未通过：${err instanceof Error ? err.message : '未知错误'}`);
+      showError(err, '连通测试没通过，检查地址和模型后再试');
     } finally {
       setTestingAi(false);
     }
@@ -124,7 +126,7 @@ export const SettingsPage: React.FC = () => {
       await refreshSettings();
       showToast('应用锁密码已安全保存');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '保存密码失败');
+      showError(err, '保存密码失败');
     }
   };
 
@@ -404,7 +406,7 @@ export const SettingsPage: React.FC = () => {
                         const res = await apiPost<{ message?: string }>('/api/notifications/test', {});
                         showToast(res.message || '已发送 macOS 测试通知');
                       } catch (err) {
-                        showToast(err instanceof Error ? err.message : '发送测试通知失败');
+                        showError(err, '发送测试通知失败');
                       }
                     }}
                   >
@@ -695,6 +697,22 @@ export const SettingsPage: React.FC = () => {
             ) : null}
 
             {section === 'about' ? (
+              <>
+                <div className="surface-card" data-testid="settings-diagnostics">
+                  <div className="hb-settings-diag">
+                    <div>
+                      <div className="surface-card-title">遇到问题？导出诊断发给我们</div>
+                      <div className="surface-card-sub">
+                        打包运行状态到桌面，不含聊天内容和钥匙
+                      </div>
+                    </div>
+                    <HealthActionButton
+                      action={{ kind: 'export_diagnostics', label: '导出诊断', primary: true }}
+                      variant="secondary"
+                    />
+                  </div>
+                </div>
+
               <div className="surface-card">
                 <div className="surface-card-head">
                   <span className="surface-card-title">本地数据安全承诺</span>
@@ -728,6 +746,7 @@ export const SettingsPage: React.FC = () => {
                   </details>
                 </div>
               </div>
+              </>
             ) : null}
           </div>
         </div>

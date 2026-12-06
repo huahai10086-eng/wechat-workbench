@@ -1,0 +1,2123 @@
+{
+  "mcp_tools": [
+    {
+      "name": "wechat_get_chat_history",
+      "description": "只读获取指定联系人或群聊的最近聊天记录（含图片 img_md5 与消息 server_id）；不会同步、导出或写入。",
+      "return_structure": "对象 {contact, count, messages[]}，管理模式另含 username。消息含发送人、时间、类型、内容、server_id 和 local_id；图片消息可含 img_md5。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 30,
+              "description": "拉取条数上限（最多 200；可用 offset 继续读取更早消息）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式从最近消息向更早消息跳过的条数",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 30,
+              "description": "拉取条数上限（最多 200；可用 offset 继续读取更早消息）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式从最近消息向更早消息跳过的条数",
+              "required": false
+            }
+          ]
+        },
+        "scoped_readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 30,
+              "description": "拉取条数上限（最多 200；可用 offset 继续读取更早消息）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式从最近消息向更早消息跳过的条数",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_get_customer_crm",
+      "description": "获取重点商业客户的 360° 全景画像（含打款承诺、合同版本更迭、关键会议）",
+      "return_structure": "对象含 contact_name、username、stats、contracts、financials、commitments、meetings 和 raw_messages_count。",
+      "read_only": false,
+      "modes": {
+        "management": {
+          "read_only": false,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "客户名称或备注",
+              "required": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_get_data_summary",
+      "description": "只读汇总本机已导入微信数据的会话类型、消息库数量和时间范围；不会同步、导出或写入。",
+      "return_structure": "对象 {status, sessions, message_stores, totals}，含各类会话计数、消息分库统计及最早和最后消息时间。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_get_group_intel",
+      "description": "对指定微信群进行智能降噪与商业情报提炼（商机线索、技术动态、踩坑答疑、待办）",
+      "return_structure": "对象含 group_name、group_id、消息及降噪计数、opportunities、tech_trends、issues_bugs、shared_assets 和 action_items。",
+      "read_only": false,
+      "modes": {
+        "management": {
+          "read_only": false,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "group_name",
+              "type": "string",
+              "description": "群聊名称，如：项目协作群",
+              "required": true
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 200,
+              "description": "扫描消息条数",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_get_image",
+      "description": "查看微信聊天图片。读取本地图片失败时可通过工作台获取，工作台可能写入本机图片缓存。",
+      "return_structure": "JSON 文本块含 status、md5、contact、MIME、原始和返回尺寸、quality、variant、source 和字节数，另有 MCP 原生 image 块。",
+      "read_only": false,
+      "modes": {
+        "management": {
+          "read_only": false,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "default": "",
+              "description": "联系人备注、昵称或群聊名称（提供后可更快定位，范围受限模式下必填）",
+              "required": false
+            },
+            {
+              "name": "max_dimension",
+              "type": "integer",
+              "default": 1568,
+              "description": "最长边像素上限（256-4096，默认 1568）",
+              "required": false
+            },
+            {
+              "name": "md5",
+              "type": "string",
+              "description": "图片 32 位十六进制 MD5（来自 wechat_get_chat_history 或 wechat_list_chat_images 的 img_md5）",
+              "required": true
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": false,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "default": "",
+              "description": "联系人备注、昵称或群聊名称（提供后可更快定位，范围受限模式下必填）",
+              "required": false
+            },
+            {
+              "name": "max_dimension",
+              "type": "integer",
+              "default": 1568,
+              "description": "最长边像素上限（256-4096，默认 1568）",
+              "required": false
+            },
+            {
+              "name": "md5",
+              "type": "string",
+              "description": "图片 32 位十六进制 MD5（来自 wechat_get_chat_history 或 wechat_list_chat_images 的 img_md5）",
+              "required": true
+            }
+          ]
+        },
+        "scoped_readonly": {
+          "read_only": false,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "default": "",
+              "description": "联系人备注、昵称或群聊名称（提供后可更快定位，范围受限模式下必填）",
+              "required": true
+            },
+            {
+              "name": "max_dimension",
+              "type": "integer",
+              "default": 1568,
+              "description": "最长边像素上限（256-4096，默认 1568）",
+              "required": false
+            },
+            {
+              "name": "md5",
+              "type": "string",
+              "description": "图片 32 位十六进制 MD5（来自 wechat_get_chat_history 或 wechat_list_chat_images 的 img_md5）",
+              "required": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_get_message_raw",
+      "description": "只读获取单条微信消息的原始解压内容与结构化字段（卡片 XML、小程序路径、直播/外链、文件附件名、引用消息等）。",
+      "return_structure": "单条消息对象，含 contact、标识、发送人、类型、时间、visible_content、extracted、raw_content、raw_truncated 及 img_md5。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "local_id",
+              "type": "integer",
+              "description": "消息 local_id（与 server_id 至少填一个）",
+              "required": false
+            },
+            {
+              "name": "server_id",
+              "type": "string",
+              "default": "",
+              "description": "消息 server_id（来自历史记录，与 local_id 至少填一个）",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "local_id",
+              "type": "integer",
+              "description": "消息 local_id（与 server_id 至少填一个）",
+              "required": false
+            },
+            {
+              "name": "server_id",
+              "type": "string",
+              "default": "",
+              "description": "消息 server_id（来自历史记录，与 local_id 至少填一个）",
+              "required": false
+            }
+          ]
+        },
+        "scoped_readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "local_id",
+              "type": "integer",
+              "description": "消息 local_id（与 server_id 至少填一个）",
+              "required": false
+            },
+            {
+              "name": "server_id",
+              "type": "string",
+              "default": "",
+              "description": "消息 server_id（来自历史记录，与 local_id 至少填一个）",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_get_moment_image",
+      "description": "获取微信朋友圈图片。优先读取本机缓存，可从微信 CDN 获取原图。管理模式可写入本机图片缓存。",
+      "return_structure": "JSON 文本块含 status、post_id、作者、时间、媒体标识、MIME、原始和返回尺寸、source 和字节数，另有 MCP 原生 image 块。",
+      "read_only": false,
+      "modes": {
+        "management": {
+          "read_only": false,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "allow_remote",
+              "type": "boolean",
+              "default": true,
+              "description": "本机缓存缺失时是否允许按需从微信 CDN 拉取并解密单张图",
+              "required": false
+            },
+            {
+              "name": "max_dimension",
+              "type": "integer",
+              "default": 1568,
+              "description": "最长边像素上限（256-4096，默认 1568）",
+              "required": false
+            },
+            {
+              "name": "media_id",
+              "type": "string",
+              "default": "",
+              "description": "指定图片 media_id（留空则按 media_index 取图）",
+              "required": false
+            },
+            {
+              "name": "media_index",
+              "type": "integer",
+              "default": 0,
+              "description": "未传 media_id 时按序号取第几张图（从 0 开始）",
+              "required": false
+            },
+            {
+              "name": "post_id",
+              "type": "string",
+              "description": "朋友圈 post_id 或 tid（来自 wechat_list_moments）",
+              "required": true
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "allow_remote",
+              "type": "boolean",
+              "default": true,
+              "description": "本机缓存缺失时是否允许按需从微信 CDN 拉取并解密单张图",
+              "required": false
+            },
+            {
+              "name": "max_dimension",
+              "type": "integer",
+              "default": 1568,
+              "description": "最长边像素上限（256-4096，默认 1568）",
+              "required": false
+            },
+            {
+              "name": "media_id",
+              "type": "string",
+              "default": "",
+              "description": "指定图片 media_id（留空则按 media_index 取图）",
+              "required": false
+            },
+            {
+              "name": "media_index",
+              "type": "integer",
+              "default": 0,
+              "description": "未传 media_id 时按序号取第几张图（从 0 开始）",
+              "required": false
+            },
+            {
+              "name": "post_id",
+              "type": "string",
+              "description": "朋友圈 post_id 或 tid（来自 wechat_list_moments）",
+              "required": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_get_word_cloud",
+      "description": "只读统计微信高频热词云（默认仅统计真人群聊与真人私聊纯文本，自动排除公众号/服务号、机器人/系统号、优惠券/红包广告及撤回/引用壳；可设 include_marketing=true 包含公众号与营销）。",
+      "return_structure": "对象 {status, scope, word_cloud_mode, word_cloud_scope_note, word_cloud[]}，热词项含词及计数。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "default": "",
+              "description": "指定联系人或群聊名称（留空则统计全库）",
+              "required": false
+            },
+            {
+              "name": "include_marketing",
+              "type": "boolean",
+              "default": false,
+              "description": "是否包含公众号/服务号与营销消息（默认 false 只统计真实聊天）",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 30,
+              "description": "返回热词数量上限（最多 50）",
+              "required": false
+            },
+            {
+              "name": "year",
+              "type": "integer",
+              "default": 0,
+              "description": "年份（如 2026；0 表示全量历史）",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_health",
+      "description": "读取工作台健康状态。查看当前服务、账号、权限、钥匙覆盖和同步是否就绪。",
+      "return_structure": "健康状态对象 {version, service, wechat, active_account, key, permissions, sync, data_root, summary}。各维度含 state 和 checked_at，账号标识已隐藏。指定 account 时另含 requested_account.matches_active。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "填 wxid 或昵称可核对是否为当前账号，留空直接查看当前状态",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "填 wxid 或昵称可核对是否为当前账号，留空直接查看当前状态",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_list_chat_images",
+      "description": "只读列出指定联系人或群聊的图片消息清单（含 img_md5、发送人、时间），可配合 wechat_get_image 看图。",
+      "return_structure": "对象 {contact, count, images[]}，每张图含时间、发送人、is_self、server_id、local_id 和 img_md5。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回图片条数上限（最多 100）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "跳过较新图片的条数",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回图片条数上限（最多 100）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "跳过较新图片的条数",
+              "required": false
+            }
+          ]
+        },
+        "scoped_readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "description": "联系人备注、昵称或群聊名称",
+              "required": true
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回图片条数上限（最多 100）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "跳过较新图片的条数",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_list_favorites",
+      "description": "只读查询或搜索本机微信收藏夹（笔记、网页文章、文件、聊天摘录、小程序卡片等）。",
+      "return_structure": "对象 {items[], total, offset, limit, has_more}。收藏项含类型、标题、摘要、时间及来源等可用字段。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回条数上限（最多 100）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "跳过条数",
+              "required": false
+            },
+            {
+              "name": "query",
+              "type": "string",
+              "default": "",
+              "description": "搜索关键词",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回条数上限（最多 100）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "跳过条数",
+              "required": false
+            },
+            {
+              "name": "query",
+              "type": "string",
+              "default": "",
+              "description": "搜索关键词",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_list_moments",
+      "description": "只读查询或搜索微信朋友圈动态（含正文、作者、北京时间、地点、分享链接及图片引用，可配合 wechat_get_moment_image 看图）。",
+      "return_structure": "对象 {total, offset, limit, has_more, moments[]}。动态含 post_id、tid、作者、时间、正文、位置、分享信息和媒体摘要。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "default": "",
+              "description": "按发圈人备注、昵称或 wxid 筛选",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回条数上限（最多 100）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "跳过较新朋友圈的条数",
+              "required": false
+            },
+            {
+              "name": "only_with_media",
+              "type": "boolean",
+              "default": false,
+              "description": "是否仅返回包含图片/视频的朋友圈",
+              "required": false
+            },
+            {
+              "name": "query",
+              "type": "string",
+              "default": "",
+              "description": "按正文、标题、地点或作者关键词筛选",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "contact_name",
+              "type": "string",
+              "default": "",
+              "description": "按发圈人备注、昵称或 wxid 筛选",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回条数上限（最多 100）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "跳过较新朋友圈的条数",
+              "required": false
+            },
+            {
+              "name": "only_with_media",
+              "type": "boolean",
+              "default": false,
+              "description": "是否仅返回包含图片/视频的朋友圈",
+              "required": false
+            },
+            {
+              "name": "query",
+              "type": "string",
+              "default": "",
+              "description": "按正文、标题、地点或作者关键词筛选",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_list_sessions",
+      "description": "只读获取最近活跃会话及最后消息摘要；不会同步、导出或写入。",
+      "return_structure": "会话数组。只读模式每项为 {contact, last_time, last_time_bj, unread_count, summary, is_chatroom}；管理模式返回原始会话字段。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 15,
+              "description": "会话数量上限（只读模式最多 500）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式跳过已读会话的条数",
+              "required": false
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 50,
+              "description": "会话数量上限（只读模式最多 500）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式跳过已读会话的条数",
+              "required": false
+            }
+          ]
+        },
+        "scoped_readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 50,
+              "description": "会话数量上限（只读模式最多 500）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式跳过已读会话的条数",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_search_messages",
+      "description": "只读全文搜索本机已解密的微信聊天记录；不会同步、导出或写入。",
+      "return_structure": "对象 {results[], total_matches}。每条结果包含会话、消息时间、local_id 和内容；只读模式使用 contact 和 time_bj。",
+      "read_only": true,
+      "modes": {
+        "management": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回条数上限（最多 100；可用 offset 继续读取）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式跳过已读结果的条数",
+              "required": false
+            },
+            {
+              "name": "query",
+              "type": "string",
+              "description": "关键词，如：合同、报价、打款、发票",
+              "required": true
+            }
+          ]
+        },
+        "readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回条数上限（最多 100；可用 offset 继续读取）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式跳过已读结果的条数",
+              "required": false
+            },
+            {
+              "name": "query",
+              "type": "string",
+              "description": "关键词，如：合同、报价、打款、发票",
+              "required": true
+            }
+          ]
+        },
+        "scoped_readonly": {
+          "read_only": true,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "limit",
+              "type": "integer",
+              "default": 20,
+              "description": "返回条数上限（最多 100；可用 offset 继续读取）",
+              "required": false
+            },
+            {
+              "name": "offset",
+              "type": "integer",
+              "default": 0,
+              "description": "只读模式跳过已读结果的条数",
+              "required": false
+            },
+            {
+              "name": "query",
+              "type": "string",
+              "description": "关键词，如：合同、报价、打款、发票",
+              "required": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "wechat_sync_databases",
+      "description": "触发微信本地数据库的毫秒级增量检测与解密同步",
+      "return_structure": "对象 {account, has_updates, synced[], skipped[], errors[], duration_ms, timestamp}。部分完成时 errors 项含 db 和结构化 error。",
+      "read_only": false,
+      "modes": {
+        "management": {
+          "read_only": false,
+          "parameters": [
+            {
+              "name": "account",
+              "type": "string",
+              "default": "",
+              "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+              "required": false
+            },
+            {
+              "name": "force",
+              "type": "boolean",
+              "default": false,
+              "description": "是否强制全量解密",
+              "required": false
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "http_routes": [
+    {
+      "method": "GET",
+      "path": "/api/accounts",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/bring_shadow_front",
+      "parameters": [
+        {
+          "name": "shadow_app_path",
+          "in": "body"
+        },
+        {
+          "name": "shadow_pid",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/delete",
+      "parameters": [
+        {
+          "name": "confirm_wxid",
+          "in": "body"
+        },
+        {
+          "name": "confirmed",
+          "in": "body"
+        },
+        {
+          "name": "wxid",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/key_setup",
+      "parameters": [
+        {
+          "name": "manual_key_hex",
+          "in": "body"
+        },
+        {
+          "name": "mode",
+          "in": "body"
+        },
+        {
+          "name": "timeout",
+          "in": "body"
+        },
+        {
+          "name": "wxid",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/accounts/key_setup/status",
+      "parameters": [
+        {
+          "name": "job_id",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/accounts/preflight",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/switch",
+      "parameters": [
+        {
+          "name": "account",
+          "in": "body"
+        },
+        {
+          "name": "wxid",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/actions/open",
+      "parameters": [
+        {
+          "name": "kind",
+          "in": "body"
+        },
+        {
+          "name": "url",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent/ask",
+      "parameters": [
+        {
+          "name": "question",
+          "in": "body"
+        },
+        {
+          "name": "scope_talker",
+          "in": "body"
+        },
+        {
+          "name": "thread_id",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/agent/delete_thread",
+      "parameters": [
+        {
+          "name": "thread_id",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/agent/threads",
+      "parameters": [
+        {
+          "name": "thread_id",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/ai/footprint_summary",
+      "parameters": [
+        {
+          "name": "days",
+          "in": "body"
+        },
+        {
+          "name": "end_date",
+          "in": "body"
+        },
+        {
+          "name": "start_date",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/ai/group_summary",
+      "parameters": [
+        {
+          "name": "hours",
+          "in": "body"
+        },
+        {
+          "name": "talker",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/ai/parse_message",
+      "parameters": [
+        {
+          "name": "local_id",
+          "in": "body"
+        },
+        {
+          "name": "talker",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/ai/silent_contacts",
+      "parameters": [
+        {
+          "name": "days",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/ai/silent_scan",
+      "parameters": [
+        {
+          "name": "days",
+          "in": "body"
+        },
+        {
+          "name": "generate_ai",
+          "in": "body"
+        },
+        {
+          "name": "max_ai_count",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/ai/test",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/analytics/group",
+      "parameters": [
+        {
+          "name": "include_marketing",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/analytics/overview",
+      "parameters": [
+        {
+          "name": "include_marketing",
+          "in": "query"
+        },
+        {
+          "name": "year",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/annual_report",
+      "parameters": [
+        {
+          "name": "include_marketing",
+          "in": "query"
+        },
+        {
+          "name": "year",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/lock",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/set_password",
+      "parameters": [
+        {
+          "name": "enable_lock",
+          "in": "body"
+        },
+        {
+          "name": "password",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/status",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/touchid",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/unlock",
+      "parameters": [
+        {
+          "name": "password",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/backups",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/backups/create",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/chat_images",
+      "parameters": [
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/contacts",
+      "parameters": [
+        {
+          "name": "category",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "offset",
+          "in": "query"
+        },
+        {
+          "name": "query",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/crm",
+      "parameters": [
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/decrypt",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/diagnostics/export",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/dual_report",
+      "parameters": [
+        {
+          "name": "include_marketing",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        },
+        {
+          "name": "year",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/emoticon",
+      "parameters": [
+        {
+          "name": "account",
+          "in": "query"
+        },
+        {
+          "name": "local_id",
+          "in": "query"
+        },
+        {
+          "name": "md5",
+          "in": "query"
+        },
+        {
+          "name": "session",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/export",
+      "parameters": [
+        {
+          "name": "format",
+          "in": "body"
+        },
+        {
+          "name": "limit",
+          "in": "body"
+        },
+        {
+          "name": "strategy",
+          "in": "body"
+        },
+        {
+          "name": "talker",
+          "in": "body"
+        },
+        {
+          "name": "talkers",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/export_tasks/run",
+      "parameters": [
+        {
+          "name": "task_id",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/export_tasks/save",
+      "parameters": [
+        {
+          "name": "tasks",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/footprint",
+      "parameters": [
+        {
+          "name": "days",
+          "in": "query"
+        },
+        {
+          "name": "end_date",
+          "in": "query"
+        },
+        {
+          "name": "query",
+          "in": "query"
+        },
+        {
+          "name": "start_date",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/footprint/export",
+      "parameters": [
+        {
+          "name": "days",
+          "in": "body"
+        },
+        {
+          "name": "end_date",
+          "in": "body"
+        },
+        {
+          "name": "format",
+          "in": "body"
+        },
+        {
+          "name": "start_date",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/health",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/image",
+      "parameters": [
+        {
+          "name": "account",
+          "in": "query"
+        },
+        {
+          "name": "content_md5",
+          "in": "query"
+        },
+        {
+          "name": "md5",
+          "in": "query"
+        },
+        {
+          "name": "session",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/insights",
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "query",
+          "in": "query"
+        },
+        {
+          "name": "source_type",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/insights/delete",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/insights/mark_read",
+      "parameters": [
+        {
+          "name": "id",
+          "in": "body"
+        },
+        {
+          "name": "mark_all",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/intel",
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/knowledge",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/messages",
+      "parameters": [
+        {
+          "name": "date",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "offset",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/messages/calendar",
+      "parameters": [
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/messages/search",
+      "parameters": [
+        {
+          "name": "fast",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "offset",
+          "in": "query"
+        },
+        {
+          "name": "query",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/moment_media",
+      "parameters": [
+        {
+          "name": "key",
+          "in": "query"
+        },
+        {
+          "name": "md5",
+          "in": "query"
+        },
+        {
+          "name": "media_id",
+          "in": "query"
+        },
+        {
+          "name": "media_type",
+          "in": "query"
+        },
+        {
+          "name": "post_id",
+          "in": "query"
+        },
+        {
+          "name": "post_type",
+          "in": "query"
+        },
+        {
+          "name": "tid",
+          "in": "query"
+        },
+        {
+          "name": "token",
+          "in": "query"
+        },
+        {
+          "name": "url",
+          "in": "query"
+        },
+        {
+          "name": "variant",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/moments",
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "offset",
+          "in": "query"
+        },
+        {
+          "name": "query",
+          "in": "query"
+        },
+        {
+          "name": "username",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/notifications/test",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/preflight",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/recalled_messages",
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/relationship_timeline",
+      "parameters": [
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/repair/data_root",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/resource_file",
+      "parameters": [
+        {
+          "name": "month",
+          "in": "query"
+        },
+        {
+          "name": "name",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/resource_thumb",
+      "parameters": [
+        {
+          "name": "md5",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/resource_video",
+      "parameters": [
+        {
+          "name": "md5",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/resources",
+      "parameters": [
+        {
+          "name": "kind",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "offset",
+          "in": "query"
+        },
+        {
+          "name": "query",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/save_to_kb",
+      "parameters": [
+        {
+          "name": "content",
+          "in": "body"
+        },
+        {
+          "name": "title",
+          "in": "body"
+        },
+        {
+          "name": "type",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/sessions",
+      "parameters": [
+        {
+          "name": "biz_folder",
+          "in": "query"
+        },
+        {
+          "name": "collapse_biz",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "offset",
+          "in": "query"
+        },
+        {
+          "name": "search",
+          "in": "query"
+        },
+        {
+          "name": "type",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/settings",
+      "parameters": [
+        {
+          "name": "accentColor",
+          "in": "body"
+        },
+        {
+          "name": "aiBaseUrl",
+          "in": "body"
+        },
+        {
+          "name": "aiContextCount",
+          "in": "body"
+        },
+        {
+          "name": "aiEnabled",
+          "in": "body"
+        },
+        {
+          "name": "aiFootprintEnabled",
+          "in": "body"
+        },
+        {
+          "name": "aiGroupSummaryEnabled",
+          "in": "body"
+        },
+        {
+          "name": "aiGroupSummaryFilterList",
+          "in": "body"
+        },
+        {
+          "name": "aiGroupSummaryIntervalHours",
+          "in": "body"
+        },
+        {
+          "name": "aiInsightEnabled",
+          "in": "body"
+        },
+        {
+          "name": "aiInsightScanIntervalHours",
+          "in": "body"
+        },
+        {
+          "name": "aiInsightSilenceDays",
+          "in": "body"
+        },
+        {
+          "name": "aiInsightWhitelist",
+          "in": "body"
+        },
+        {
+          "name": "aiKeyRef",
+          "in": "body"
+        },
+        {
+          "name": "aiMessageParseEnabled",
+          "in": "body"
+        },
+        {
+          "name": "aiModel",
+          "in": "body"
+        },
+        {
+          "name": "analyticsExcludedUsers",
+          "in": "body"
+        },
+        {
+          "name": "antiRecallEnabled",
+          "in": "body"
+        },
+        {
+          "name": "authEnabled",
+          "in": "body"
+        },
+        {
+          "name": "authUseTouchId",
+          "in": "body"
+        },
+        {
+          "name": "autoDownloadHighRes",
+          "in": "body"
+        },
+        {
+          "name": "autoTranscribeVoice",
+          "in": "body"
+        },
+        {
+          "name": "exportAutomationTasks",
+          "in": "body"
+        },
+        {
+          "name": "notificationEnabled",
+          "in": "body"
+        },
+        {
+          "name": "notificationFilterList",
+          "in": "body"
+        },
+        {
+          "name": "notificationImportantOnly",
+          "in": "body"
+        },
+        {
+          "name": "themeMode",
+          "in": "body"
+        },
+        {
+          "name": "webauthnCredentialId",
+          "in": "body"
+        },
+        {
+          "name": "whisperModel",
+          "in": "body"
+        },
+        {
+          "name": "wordCloudExcludeWords",
+          "in": "body"
+        },
+        {
+          "name": "wordCloudIncludeMarketing",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats",
+      "parameters": [
+        {
+          "name": "include_marketing",
+          "in": "query"
+        },
+        {
+          "name": "limit",
+          "in": "query"
+        },
+        {
+          "name": "talker",
+          "in": "query"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/status",
+      "parameters": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/sync",
+      "parameters": [
+        {
+          "name": "force",
+          "in": "body"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/system/open_privacy_fda",
+      "parameters": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/voice_decode",
+      "parameters": [
+        {
+          "name": "svr_id",
+          "in": "query"
+        }
+      ]
+    }
+  ]
+}

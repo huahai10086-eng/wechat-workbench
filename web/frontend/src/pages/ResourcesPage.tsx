@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, FolderOpen, ImageOff, MessageSquare, Play, Search, X } from 'lucide-react';
-import { apiGet } from '../api/client';
+import { apiGet, errorTitle } from '../api/client';
 import { SegmentedTabs } from '../components/ui/SegmentedTabs';
 import { EmptyState, ErrorState } from '../components/ui/StateViews';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -104,7 +104,7 @@ export const ResourcesPage: React.FC = () => {
         setTotal(Number(res.total || page.length));
         setHasMore(Boolean(res.has_more));
       } catch (err) {
-        if (reset) setError(err instanceof Error ? err.message : '读取资源索引失败');
+        if (reset) setError(errorTitle(err, '读取资源索引失败'));
       } finally {
         setLoading(false);
         setLoadingMore(false);

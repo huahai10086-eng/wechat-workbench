@@ -327,7 +327,8 @@ class WorkbenchFeatureTests(unittest.TestCase):
 
             st, ask_resp = req("POST", "/api/agent/ask", {"question": "测试提问"})
             self.assertEqual(st, 403)
-            self.assertIn("默认关闭", ask_resp["error"])
+            self.assertEqual(ask_resp["error"]["code"], "AI_DISABLED")
+            self.assertIn("默认关闭", ask_resp["error"]["title"])
 
             # 2. Rejects plaintext API key in settings
             st, bad_key = req("POST", "/api/settings", {"aiKeyRef": "raw_plaintext_forbidden"})

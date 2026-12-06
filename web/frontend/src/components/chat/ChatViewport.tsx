@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { Virtuoso, VirtuosoHandle } from 'react-virtuoso';
-import { apiGet, apiPost } from '../../api/client';
+import { apiGet, apiPost, errorTitle } from '../../api/client';
 import { useWorkbench } from '../../context/WorkbenchContext';
 import type {
   ChatMessage,
@@ -126,6 +126,7 @@ export const ChatViewport: React.FC = () => {
     setCommandOpen,
     refreshStatus,
     showToast,
+    showError,
   } = useWorkbench();
 
   const virtuosoRef = useRef<VirtuosoHandle | null>(null);
@@ -226,7 +227,7 @@ export const ChatViewport: React.FC = () => {
         }
       } catch (err) {
         if (!isSilentRefresh) {
-          setError(err instanceof Error ? err.message : '读取聊天记录失败');
+          setError(errorTitle(err, '读取聊天记录失败'));
         }
       } finally {
         if (!isSilentRefresh) setLoading(false);
@@ -274,7 +275,7 @@ export const ChatViewport: React.FC = () => {
         setTotalCount(messages.length);
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '加载更早消息失败');
+      showError(err, '加载更早消息失败');
     } finally {
       setLoadingOlder(false);
     }
@@ -466,7 +467,7 @@ export const ChatViewport: React.FC = () => {
         [svrId]: res.text || '(未识别出清晰语音文字)',
       }));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '离线语音转写失败');
+      showError(err, '离线语音转写失败');
     } finally {
       setTranscribingId(null);
     }
@@ -490,7 +491,7 @@ export const ChatViewport: React.FC = () => {
       showToast('总结已生成并归档至灵感信箱');
       setCurrentView('inbox');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '生成总结失败');
+      showError(err, '生成总结失败');
     }
   };
 
@@ -510,7 +511,7 @@ export const ChatViewport: React.FC = () => {
       showToast('深度解析完成，已存入灵感信箱');
       setCurrentView('inbox');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '消息解析失败');
+      showError(err, '消息解析失败');
     }
   };
 
@@ -561,7 +562,7 @@ export const ChatViewport: React.FC = () => {
       });
       showToast(`已导出至 exports/${res.file_name}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '导出失败');
+      showError(err, '导出失败');
     }
   };
 

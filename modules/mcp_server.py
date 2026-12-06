@@ -10,7 +10,10 @@ import base64
 import contextlib
 import io
 import json
+import logging
 import os
+import re
+import sqlite3
 import sys
 import urllib.error
 import urllib.parse
@@ -38,7 +41,134 @@ try:
 except ImportError:
     Image = None
 
+try:
+    from modules.user_messages import explain as _explain
+except ImportError:
+    _explain = None
+
+try:
+    from modules.health import collect_health as _collect_health
+except ImportError:
+    _collect_health = None
+
 BJ_TZ = timezone(timedelta(hours=8))
+_LOG = logging.getLogger(__name__)
+_FALLBACK_ERROR_TITLE = "出了点问题，可以导出诊断发给我们"
+_ACCOUNT_PARAMETER = {
+    "type": "string",
+    "default": "",
+    "description": "目标微信账号（wxid、昵称或账号标签），留空使用当前账号。范围受限模式仅接受留空。",
+}
+
+
+def _tool_error(code: str) -> Dict[str, Any]:
+    title = _FALLBACK_ERROR_TITLE
+    if _explain is not None:
+        try:
+            title = _explain(code, {}).get("title") or title
+        except Exception:
+            _LOG.exception("MCP 错误文案不可用")
+    return {"error": {"code": code, "title": title}}
+
+
+def _exception_code(exc: Exception) -> str:
+    if isinstance(exc, PermissionError):
+        return "FDA_DENIED"
+    if isinstance(exc, FileNotFoundError):
+        return "DATA_ROOT_NOT_FOUND"
+    if isinstance(exc, sqlite3.OperationalError):
+        sqlite_code = getattr(exc, "sqlite_errorcode", None)
+        if sqlite_code is not None and (sqlite_code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            return "DB_LOCKED"
+    return "GENERAL_RETRYABLE"
+
+
+_HEALTH_FIELDS = {
+    "service": {"port": None, "pid": None},
+    "wechat": {"app_signature_ok": None, "logged_in_wxid": "", "logged_in_nickname": "", "accounts_on_disk": []},
+    "active_account": {"wxid": "", "nickname": ""},
+    "key": {"obtained_at": "", "covers_dbs": 0, "total_dbs": 0},
+    "permissions": {"full_disk_access": None, "developer_tools": None, "fda_state": "unknown"},
+    "sync": {"last_success_at": "", "last_error": None, "messages": 0},
+}
+_ACCOUNT_HEALTH_FIELDS = {"wxid": "", "nickname": "", "alias": "", "last_db_write_at": ""}
+_IDENTITY_FIELDS = {"wxid", "logged_in_wxid", "alias", "nickname", "logged_in_nickname"}
+_HEALTH_STATE = {"ok", "warn", "error", "unknown"}
+_SYNC_ERROR_CODES = {
+    "FDA_DENIED", "FDA_MISMATCH", "DATA_ROOT_NOT_FOUND", "DB_LOCKED", "KEY_ABSENT", "KEY_PARTIAL",
+}
+_HEALTH_REDACTIONS = (
+    (re.compile(r"(?i)[0-9a-f]{64,}"), "<已隐藏>"),
+    (re.compile(r"(?i)wxid_[a-z0-9_-]+"), "<已隐藏>"),
+    (re.compile(r"(?<!\d)\d{11}(?!\d)"), "<已隐藏>"),
+    (re.compile(r"/Users/[^/\s]+"), "/Users/<user>"),
+)
+
+
+def _health_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    if any(marker in value.casefold() for marker in ("traceback", "eperm", "errno", "undefined", "null")):
+        return ""
+    for pattern, replacement in _HEALTH_REDACTIONS:
+        value = pattern.sub(replacement, value)
+    return value
+
+
+def _health_fields(source: Dict[str, Any], defaults: Dict[str, Any]) -> Dict[str, Any]:
+    result = {}
+    for field, default in defaults.items():
+        value = source.get(field, default)
+        if field in _IDENTITY_FIELDS:
+            result[field] = "***" if isinstance(value, str) and value else ""
+        elif isinstance(default, str):
+            result[field] = _health_text(value) or default
+        elif value is None or type(value) in (int, bool):
+            result[field] = value
+        else:
+            result[field] = default
+    return result
+
+
+def _mcp_health(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """Use the health contract's public fields and redact machine and account identifiers."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    result = {
+        "version": _health_text(snapshot.get("version")) or "2.2.2",
+        "data_root": _health_text(snapshot.get("data_root")),
+    }
+    for dimension, defaults in _HEALTH_FIELDS.items():
+        source = snapshot.get(dimension)
+        source = source if isinstance(source, dict) else {}
+        state = source.get("state")
+        result[dimension] = {
+            **_health_fields(source, defaults),
+            "state": state if isinstance(state, str) and state in _HEALTH_STATE else "unknown",
+            "checked_at": _health_text(source.get("checked_at")) or now,
+        }
+    wechat = snapshot.get("wechat") or {}
+    if isinstance(wechat, dict) and isinstance(wechat.get("accounts_on_disk"), list):
+        result["wechat"]["accounts_on_disk"] = [
+            _health_fields(account, _ACCOUNT_HEALTH_FIELDS)
+            if isinstance(account, dict) else {"wxid": "***"}
+            for account in wechat["accounts_on_disk"]
+        ]
+    sync = snapshot.get("sync")
+    error = sync.get("last_error") if isinstance(sync, dict) else None
+    if error:
+        code = error.get("code") if isinstance(error, dict) else error
+        if not isinstance(code, str) or code not in _SYNC_ERROR_CODES:
+            code = "GENERAL_RETRYABLE"
+        result["sync"]["last_error"] = _tool_error(code)["error"]
+    summary = snapshot.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
+    state = summary.get("state")
+    result["summary"] = {
+        "state": state if isinstance(state, str) and state in _HEALTH_STATE else "unknown",
+        "title": _health_text(summary.get("title")) or "检测中",
+        "updated_at": _health_text(summary.get("updated_at")) or now,
+    }
+    return result
 
 
 class _AccountMCPRuntime:
@@ -369,6 +499,8 @@ class WeChatMCPServer:
         tools: List[Dict[str, Any]] = [
             {
                 "name": "wechat_search_messages",
+                "annotations": {"readOnlyHint": True},
+                "_returns": "对象 {results[], total_matches}。每条结果包含会话、消息时间、local_id 和内容；只读模式使用 contact 和 time_bj。",
                 "description": (
                     "只读全文搜索已授权微信群的既有副本；不会同步、导出或写入。"
                     if scoped
@@ -379,13 +511,15 @@ class WeChatMCPServer:
                     "properties": {
                         "query": {"type": "string", "description": "关键词，如：合同、报价、打款、发票"},
                         "limit": {"type": "integer", "default": 20, "description": "返回条数上限（最多 100；可用 offset 继续读取）"},
-                        "offset": {"type": "integer", "default": 0, "description": "跳过已读结果的条数"},
+                        "offset": {"type": "integer", "default": 0, "description": "只读模式跳过已读结果的条数"},
                     },
                     "required": ["query"],
                 },
             },
             {
                 "name": "wechat_get_chat_history",
+                "annotations": {"readOnlyHint": True},
+                "_returns": "对象 {contact, count, messages[]}，管理模式另含 username。消息含发送人、时间、类型、内容、server_id 和 local_id；图片消息可含 img_md5。",
                 "description": (
                     "只读获取已授权微信群的最近聊天记录（含图片 img_md5 与消息 server_id）；不会同步、导出或写入。"
                     if scoped
@@ -396,13 +530,15 @@ class WeChatMCPServer:
                     "properties": {
                         "contact_name": {"type": "string", "description": "联系人备注、昵称或群聊名称"},
                         "limit": {"type": "integer", "default": 30, "description": "拉取条数上限（最多 200；可用 offset 继续读取更早消息）"},
-                        "offset": {"type": "integer", "default": 0, "description": "从最近消息向更早消息跳过的条数"},
+                        "offset": {"type": "integer", "default": 0, "description": "只读模式从最近消息向更早消息跳过的条数"},
                     },
                     "required": ["contact_name"],
                 },
             },
             {
                 "name": "wechat_list_sessions",
+                "annotations": {"readOnlyHint": True},
+                "_returns": "会话数组。只读模式每项为 {contact, last_time, last_time_bj, unread_count, summary, is_chatroom}；管理模式返回原始会话字段。",
                 "description": (
                     "只读获取已授权微信群的最近会话及最后消息摘要；不会同步、导出或写入。"
                     if scoped
@@ -411,13 +547,15 @@ class WeChatMCPServer:
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "limit": {"type": "integer", "default": 50, "description": "会话数量上限（最多 500；可用 offset 继续读取）"},
-                        "offset": {"type": "integer", "default": 0, "description": "跳过已读会话的条数"},
+                        "limit": {"type": "integer", "default": 50 if self.read_only else 15, "description": "会话数量上限（只读模式最多 500）"},
+                        "offset": {"type": "integer", "default": 0, "description": "只读模式跳过已读会话的条数"},
                     },
                 },
             },
             {
                 "name": "wechat_list_chat_images",
+                "annotations": {"readOnlyHint": True},
+                "_returns": "对象 {contact, count, images[]}，每张图含时间、发送人、is_self、server_id、local_id 和 img_md5。",
                 "description": (
                     "只读列出已授权微信群的图片消息清单（含 img_md5、发送人、时间），可配合 wechat_get_image 看图。"
                     if scoped
@@ -435,12 +573,14 @@ class WeChatMCPServer:
             },
             {
                 "name": "wechat_get_image",
-                "description": "只读解密并查看微信聊天图片，直接返回 MCP 原生图片内容供多模态模型查看；不会写入原库或导出目录。",
+                "annotations": {"readOnlyHint": False},
+                "_returns": "JSON 文本块含 status、md5、contact、MIME、原始和返回尺寸、quality、variant、source 和字节数，另有 MCP 原生 image 块。",
+                "description": "查看微信聊天图片。读取本地图片失败时可通过工作台获取，工作台可能写入本机图片缓存。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "md5": {"type": "string", "description": "图片 32 位十六进制 MD5（来自 wechat_get_chat_history 或 wechat_list_chat_images 的 img_md5）"},
-                        "contact_name": {"type": "string", "description": "联系人备注、昵称或群聊名称（可选；提供后可更快精准定位，范围受限模式下必填）"},
+                        "contact_name": {"type": "string", "default": "", "description": "联系人备注、昵称或群聊名称（提供后可更快定位，范围受限模式下必填）"},
                         "max_dimension": {"type": "integer", "default": 1568, "description": "最长边像素上限（256-4096，默认 1568）"},
                     },
                     "required": ["md5", "contact_name"] if scoped else ["md5"],
@@ -448,13 +588,15 @@ class WeChatMCPServer:
             },
             {
                 "name": "wechat_get_message_raw",
+                "annotations": {"readOnlyHint": True},
+                "_returns": "单条消息对象，含 contact、标识、发送人、类型、时间、visible_content、extracted、raw_content、raw_truncated 及 img_md5。",
                 "description": "只读获取单条微信消息的原始解压内容与结构化字段（卡片 XML、小程序路径、直播/外链、文件附件名、引用消息等）。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "contact_name": {"type": "string", "description": "联系人备注、昵称或群聊名称"},
-                        "server_id": {"type": "string", "description": "消息 server_id（来自 wechat_get_chat_history）"},
-                        "local_id": {"type": "integer", "description": "消息 local_id（若无 server_id 时可用）"},
+                        "server_id": {"type": "string", "default": "", "description": "消息 server_id（来自历史记录，与 local_id 至少填一个）"},
+                        "local_id": {"type": "integer", "description": "消息 local_id（与 server_id 至少填一个）"},
                     },
                     "required": ["contact_name"],
                 },
@@ -465,18 +607,35 @@ class WeChatMCPServer:
             tools.extend(
                 [
                     {
+                        "name": "wechat_health",
+                        "annotations": {"readOnlyHint": True},
+                        "_returns": "健康状态对象 {version, service, wechat, active_account, key, permissions, sync, data_root, summary}。各维度含 state 和 checked_at，账号标识已隐藏。指定 account 时另含 requested_account.matches_active。",
+                        "description": "读取工作台健康状态。查看当前服务、账号、权限、钥匙覆盖和同步是否就绪。",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "account": {"type": "string", "default": "", "description": "填 wxid 或昵称可核对是否为当前账号，留空直接查看当前状态"},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
                         "name": "wechat_get_data_summary",
+                        "annotations": {"readOnlyHint": True},
+                        "_returns": "对象 {status, sessions, message_stores, totals}，含各类会话计数、消息分库统计及最早和最后消息时间。",
                         "description": "只读汇总本机已导入微信数据的会话类型、消息库数量和时间范围；不会同步、导出或写入。",
                         "inputSchema": {"type": "object", "properties": {}},
                     },
                     {
                         "name": "wechat_list_moments",
+                        "annotations": {"readOnlyHint": True},
+                        "_returns": "对象 {total, offset, limit, has_more, moments[]}。动态含 post_id、tid、作者、时间、正文、位置、分享信息和媒体摘要。",
                         "description": "只读查询或搜索微信朋友圈动态（含正文、作者、北京时间、地点、分享链接及图片引用，可配合 wechat_get_moment_image 看图）。",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "contact_name": {"type": "string", "description": "按发圈人备注、昵称或 wxid 筛选（可选）"},
-                                "query": {"type": "string", "description": "按正文、标题、地点或作者关键词筛选（可选）"},
+                                "contact_name": {"type": "string", "default": "", "description": "按发圈人备注、昵称或 wxid 筛选"},
+                                "query": {"type": "string", "default": "", "description": "按正文、标题、地点或作者关键词筛选"},
                                 "limit": {"type": "integer", "default": 20, "description": "返回条数上限（最多 100）"},
                                 "offset": {"type": "integer", "default": 0, "description": "跳过较新朋友圈的条数"},
                                 "only_with_media": {"type": "boolean", "default": False, "description": "是否仅返回包含图片/视频的朋友圈"},
@@ -485,12 +644,14 @@ class WeChatMCPServer:
                     },
                     {
                         "name": "wechat_get_moment_image",
-                        "description": "只读获取微信朋友圈图片（优先读取本机缓存，缺失时按需解密微信 CDN 原图），直接返回 MCP 原生图片内容供查看。",
+                        "annotations": {"readOnlyHint": self.read_only},
+                        "_returns": "JSON 文本块含 status、post_id、作者、时间、媒体标识、MIME、原始和返回尺寸、source 和字节数，另有 MCP 原生 image 块。",
+                        "description": "获取微信朋友圈图片。优先读取本机缓存，可从微信 CDN 获取原图。管理模式可写入本机图片缓存。",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "post_id": {"type": "string", "description": "朋友圈 post_id 或 tid（来自 wechat_list_moments）"},
-                                "media_id": {"type": "string", "description": "指定图片 media_id（可选；不传则按 media_index 取图）"},
+                                "media_id": {"type": "string", "default": "", "description": "指定图片 media_id（留空则按 media_index 取图）"},
                                 "media_index": {"type": "integer", "default": 0, "description": "未传 media_id 时按序号取第几张图（从 0 开始）"},
                                 "allow_remote": {"type": "boolean", "default": True, "description": "本机缓存缺失时是否允许按需从微信 CDN 拉取并解密单张图"},
                                 "max_dimension": {"type": "integer", "default": 1568, "description": "最长边像素上限（256-4096，默认 1568）"},
@@ -500,11 +661,13 @@ class WeChatMCPServer:
                     },
                     {
                         "name": "wechat_list_favorites",
+                        "annotations": {"readOnlyHint": True},
+                        "_returns": "对象 {items[], total, offset, limit, has_more}。收藏项含类型、标题、摘要、时间及来源等可用字段。",
                         "description": "只读查询或搜索本机微信收藏夹（笔记、网页文章、文件、聊天摘录、小程序卡片等）。",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "query": {"type": "string", "description": "搜索关键词（可选）"},
+                                "query": {"type": "string", "default": "", "description": "搜索关键词"},
                                 "limit": {"type": "integer", "default": 20, "description": "返回条数上限（最多 100）"},
                                 "offset": {"type": "integer", "default": 0, "description": "跳过条数"},
                             },
@@ -521,17 +684,21 @@ class WeChatMCPServer:
                 [
                     {
                         "name": "wechat_get_customer_crm",
+                        "annotations": {"readOnlyHint": False},
+                        "_returns": "对象含 contact_name、username、stats、contracts、financials、commitments、meetings 和 raw_messages_count。",
                         "description": "获取重点商业客户的 360° 全景画像（含打款承诺、合同版本更迭、关键会议）",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "contact_name": {"type": "string", "description": "客户名称或备注，如：张经理"}
+                                "contact_name": {"type": "string", "description": "客户名称或备注"}
                             },
                             "required": ["contact_name"],
                         },
                     },
                     {
                         "name": "wechat_get_group_intel",
+                        "annotations": {"readOnlyHint": False},
+                        "_returns": "对象含 group_name、group_id、消息及降噪计数、opportunities、tech_trends、issues_bugs、shared_assets 和 action_items。",
                         "description": "对指定微信群进行智能降噪与商业情报提炼（商机线索、技术动态、踩坑答疑、待办）",
                         "inputSchema": {
                             "type": "object",
@@ -544,6 +711,8 @@ class WeChatMCPServer:
                     },
                     {
                         "name": "wechat_sync_databases",
+                        "annotations": {"readOnlyHint": False},
+                        "_returns": "对象 {account, has_updates, synced[], skipped[], errors[], duration_ms, timestamp}。部分完成时 errors 项含 db 和结构化 error。",
                         "description": "触发微信本地数据库的毫秒级增量检测与解密同步",
                         "inputSchema": {
                             "type": "object",
@@ -554,6 +723,8 @@ class WeChatMCPServer:
                     },
                     {
                         "name": "wechat_get_word_cloud",
+                        "annotations": {"readOnlyHint": True},
+                        "_returns": "对象 {status, scope, word_cloud_mode, word_cloud_scope_note, word_cloud[]}，热词项含词及计数。",
                         "description": (
                             "只读统计微信高频热词云（默认仅统计真人群聊与真人私聊纯文本，自动排除公众号/服务号、"
                             "机器人/系统号、优惠券/红包广告及撤回/引用壳；可设 include_marketing=true 包含公众号与营销）。"
@@ -562,7 +733,7 @@ class WeChatMCPServer:
                             "type": "object",
                             "properties": {
                                 "year": {"type": "integer", "default": 0, "description": "年份（如 2026；0 表示全量历史）"},
-                                "contact_name": {"type": "string", "description": "指定联系人或群聊名称（留空则统计全库）"},
+                                "contact_name": {"type": "string", "default": "", "description": "指定联系人或群聊名称（留空则统计全库）"},
                                 "include_marketing": {
                                     "type": "boolean",
                                     "default": False,
@@ -575,15 +746,11 @@ class WeChatMCPServer:
                 ]
             )
 
-        account_prop = {
-            "type": "string",
-            "description": "可选，目标微信账号（wxid、昵称或“账号1”等标签；不填默认使用当前激活账号）",
-        }
         for tool in tools:
-            schema = tool.setdefault("inputSchema", {"type": "object", "properties": {}})
-            props = schema.setdefault("properties", {})
-            if "account" not in props:
-                props["account"] = dict(account_prop)
+            tool.pop("_returns")
+            schema = tool["inputSchema"]
+            if schema.get("additionalProperties") is not False:
+                schema["properties"].setdefault("account", dict(_ACCOUNT_PARAMETER))
         return tools
 
     @staticmethod
@@ -606,7 +773,7 @@ class WeChatMCPServer:
         active_parser = parser or self.parser
         needle = str(contact_name or "").strip().casefold()
         if not needle:
-            return None, None, {"error": "请提供联系人或群聊名称"}
+            return None, None, _tool_error("INVALID_ARGUMENT")
 
         exact_matches = []
         partial_matches = []
@@ -643,14 +810,9 @@ class WeChatMCPServer:
 
         matches = exact_matches or partial_matches
         if not matches:
-            if self.allowed_session_ids is not None:
-                return None, None, {"error": "未找到当前授权范围内的联系人或群"}
-            return None, None, {"error": f"未找到匹配的联系人或群: {contact_name}"}
+            return None, None, _tool_error("NOT_FOUND")
         if len(matches) > 1:
-            return None, None, {
-                "error": "匹配到多个联系人或群，请使用更具体的备注或昵称",
-                "matches": sorted({display_name for _, display_name in matches})[:10],
-            }
+            return None, None, _tool_error("AMBIGUOUS_MATCH")
         return matches[0][0], matches[0][1], None
 
     def _resolve_contact_for_tool(self, contact_name: Any, parser: Optional[WeChatParser] = None):
@@ -659,7 +821,7 @@ class WeChatMCPServer:
             return self._resolve_readonly_contact(contact_name, parser=active_parser)
         needle = str(contact_name or "").strip().lower()
         if not needle:
-            return None, None, {"error": "请提供联系人或群聊名称"}
+            return None, None, _tool_error("INVALID_ARGUMENT")
         for u in active_parser._contacts:
             dn = active_parser.get_contact_display_name(u)
             if needle in dn.lower() or needle in u.lower():
@@ -686,21 +848,49 @@ class WeChatMCPServer:
         return False
 
     def handle_tool_call(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
-        arguments = arguments or {}
+        if not isinstance(tool_name, str) or (arguments is not None and not isinstance(arguments, dict)):
+            return _tool_error("INVALID_ARGUMENT")
+        try:
+            return self._call_tool(tool_name, arguments or {})
+        except Exception as exc:
+            _LOG.exception("MCP 工具执行失败")
+            return _tool_error(_exception_code(exc))
+
+    def _call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
+        if tool_name == "wechat_health":
+            if self.allowed_session_ids is not None:
+                return _tool_error("SCOPE_DENIED")
+            requested = arguments.get("account", "")
+            if not isinstance(requested, str) or arguments.keys() - {"account"}:
+                return _tool_error("INVALID_ARGUMENT")
+            snapshot = _collect_health() if _collect_health is not None else {}
+            health = _mcp_health(snapshot)
+            requested = requested.strip().casefold()
+            if requested:
+                active = snapshot.get("active_account")
+                active = active if isinstance(active, dict) else {}
+                health["requested_account"] = {
+                    "matches_active": any(
+                        isinstance(value, str) and value.strip().casefold() == requested
+                        for value in (active.get("wxid"), active.get("nickname"))
+                    ),
+                }
+            return health
+
         account_arg = str(arguments.get("account", "") or "").strip()
         if account_arg and self.allowed_session_ids is not None:
-            return {"error": "范围受限只读 MCP 不支持跨账号切换查询"}
+            return _tool_error("SCOPE_DENIED")
         try:
             rt = self._resolve_or_create_runtime(account_arg or None)
-        except KeyError as exc:
-            return {"error": str(exc.args[0] if exc.args else exc)}
+        except KeyError:
+            return _tool_error("NOT_FOUND")
 
         active_parser = rt.parser
 
         if tool_name == "wechat_search_messages":
-            q = str(arguments.get("query", "")).strip()
+            q = str(arguments.get("query") or "").strip()
             if not q:
-                return {"error": "请提供搜索关键词"}
+                return _tool_error("INVALID_ARGUMENT")
             limit = self._bounded_limit(arguments.get("limit"), 20, 100) if self.read_only else arguments.get("limit", 20)
             offset = self._bounded_offset(arguments.get("offset")) if self.read_only else 0
             res = active_parser.search_messages(
@@ -821,7 +1011,7 @@ class WeChatMCPServer:
         elif tool_name == "wechat_get_image":
             md5 = str(arguments.get("md5", "") or "").lower().strip()
             if len(md5) != 32 or any(ch not in "0123456789abcdef" for ch in md5):
-                return {"error": "请提供有效的 32 位十六进制图片 md5"}
+                return _tool_error("INVALID_ARGUMENT")
             cname = str(arguments.get("contact_name", "") or "").strip()
             max_dimension = self._bounded_limit(arguments.get("max_dimension"), 1568, 4096)
 
@@ -829,12 +1019,12 @@ class WeChatMCPServer:
             contact_display = ""
             if self.allowed_session_ids is not None:
                 if not cname:
-                    return {"error": "范围受限只读 MCP 查看图片必须指定 contact_name"}
+                    return _tool_error("INVALID_ARGUMENT")
                 target_u, target_dn, resolution_error = self._resolve_readonly_contact(cname, parser=active_parser)
                 if resolution_error:
                     return resolution_error
                 if not self._verify_image_in_session(target_u, md5, parser=active_parser):
-                    return {"error": "该图片不在当前授权会话范围内"}
+                    return _tool_error("SCOPE_DENIED")
                 session_username, contact_display = target_u, target_dn
             elif cname:
                 target_u, target_dn, resolution_error = self._resolve_contact_for_tool(cname, parser=active_parser)
@@ -847,7 +1037,7 @@ class WeChatMCPServer:
             if not info:
                 info = self._fetch_workbench_image_fallback(session_username, md5, account_wxid=rt.wxid)
             if not info:
-                return {"error": f"未找到或无法解密该图片 (md5={md5})，可能尚未在微信客户端下载到本地"}
+                return _tool_error("NOT_FOUND")
 
             final_bytes, final_mime, width, height, orig_w, orig_h = self._prepare_mcp_image(
                 info["payload"],
@@ -882,27 +1072,27 @@ class WeChatMCPServer:
                 try:
                     local_id = int(local_id)
                 except (TypeError, ValueError):
-                    return {"error": "local_id 必须是整数"}
+                    return _tool_error("INVALID_ARGUMENT")
             if not server_id and local_id is None:
-                return {"error": "请提供 server_id 或 local_id"}
+                return _tool_error("INVALID_ARGUMENT")
             target_u, target_dn, resolution_error = self._resolve_contact_for_tool(cname, parser=active_parser)
             if resolution_error:
                 return resolution_error
             raw_info = active_parser.get_message_raw(target_u, server_id=server_id, local_id=local_id)
             if not raw_info:
-                return {"error": "未找到对应的消息记录"}
+                return _tool_error("NOT_FOUND")
             raw_info["contact"] = target_dn
             raw_info["time_bj"] = self._format_beijing_time(raw_info.get("timestamp"))
             return raw_info
 
         elif tool_name == "wechat_get_data_summary":
             if self.allowed_session_ids is not None:
-                return {"error": "只读范围 MCP 不提供全库汇总"}
+                return _tool_error("SCOPE_DENIED")
             return active_parser.get_data_summary()
 
         elif tool_name == "wechat_list_moments":
             if self.allowed_session_ids is not None:
-                return {"error": "只读范围 MCP 不提供朋友圈查询"}
+                return _tool_error("SCOPE_DENIED")
             limit = self._bounded_limit(arguments.get("limit"), 20, 100)
             offset = self._bounded_offset(arguments.get("offset"))
             query = str(arguments.get("query", "") or "").strip()
@@ -971,10 +1161,10 @@ class WeChatMCPServer:
 
         elif tool_name == "wechat_get_moment_image":
             if self.allowed_session_ids is not None:
-                return {"error": "只读范围 MCP 不提供朋友圈图片查询"}
+                return _tool_error("SCOPE_DENIED")
             post_id = str(arguments.get("post_id", "") or "").strip()
             if not post_id:
-                return {"error": "请提供朋友圈 post_id"}
+                return _tool_error("INVALID_ARGUMENT")
             media_id = str(arguments.get("media_id", "") or "").strip()
             try:
                 media_index = max(0, int(arguments.get("media_index", 0) or 0))
@@ -986,11 +1176,11 @@ class WeChatMCPServer:
             browser = rt.get_moments_browser()
             moment = browser.get_moment_by_id(post_id)
             if not moment:
-                return {"error": f"未找到朋友圈动态: {post_id}"}
+                return _tool_error("NOT_FOUND")
 
             media_list = moment.get("media", [])
             if not media_list:
-                return {"error": f"该条朋友圈不包含图片/媒体: {post_id}"}
+                return _tool_error("NOT_FOUND")
 
             chosen = None
             if media_id:
@@ -999,10 +1189,10 @@ class WeChatMCPServer:
                         chosen = med
                         break
                 if chosen is None:
-                    return {"error": f"未在该朋友圈中找到 media_id={media_id}"}
+                    return _tool_error("NOT_FOUND")
             else:
                 if media_index >= len(media_list):
-                    return {"error": f"media_index={media_index} 超出范围（该动态共 {len(media_list)} 个媒体）"}
+                    return _tool_error("NOT_FOUND")
                 chosen = media_list[media_index]
 
             decoded: Optional[bytes] = None
@@ -1075,7 +1265,7 @@ class WeChatMCPServer:
                 source = "local-thumb-fallback"
 
             if decoded is None:
-                return {"error": "未能从本机缓存或微信 CDN 解密该朋友圈图片（可能已过期或无缓存）"}
+                return _tool_error("NOT_FOUND")
 
             final_bytes, final_mime, width, height, orig_w, orig_h = self._prepare_mcp_image(
                 decoded,
@@ -1104,7 +1294,7 @@ class WeChatMCPServer:
 
         elif tool_name == "wechat_list_favorites":
             if self.allowed_session_ids is not None:
-                return {"error": "只读范围 MCP 不提供收藏夹查询"}
+                return _tool_error("SCOPE_DENIED")
             query = str(arguments.get("query", "") or "").strip()
             limit = self._bounded_limit(arguments.get("limit"), 20, 100)
             offset = self._bounded_offset(arguments.get("offset"))
@@ -1114,34 +1304,47 @@ class WeChatMCPServer:
             return res
 
         elif self.read_only:
-            return {"error": f"只读 MCP 不提供此工具: {tool_name}"}
+            return _tool_error("TOOL_NOT_AVAILABLE")
 
         elif tool_name == "wechat_get_customer_crm":
-            cname = arguments["contact_name"]
+            cname = str(arguments.get("contact_name") or "").strip()
+            if not cname:
+                return _tool_error("INVALID_ARGUMENT")
             dossier = rt.crm_profiler.analyze_contact(cname) if rt.crm_profiler else None
             if not dossier:
-                return {"error": f"未找到客户: {cname}"}
+                return _tool_error("NOT_FOUND")
             return dossier
 
         elif tool_name == "wechat_get_group_intel":
-            gname = arguments["group_name"]
+            gname = str(arguments.get("group_name") or "").strip()
+            if not gname:
+                return _tool_error("INVALID_ARGUMENT")
             limit = arguments.get("limit", 200)
             intel = rt.group_intel.analyze_group(gname, limit=limit) if rt.group_intel else None
             if not intel:
-                return {"error": f"未找到群聊: {gname}"}
+                return _tool_error("NOT_FOUND")
             return intel
 
         elif tool_name == "wechat_sync_databases":
             force = arguments.get("force", False)
             if not rt.sync_engine:
-                return {"error": "同步引擎不可用"}
+                return _tool_error("DATA_ROOT_NOT_FOUND")
             res = rt.sync_engine.sync(force=force)
             if res.get("has_updates") or force:
                 active_parser._ensure_fresh_metadata()
+            if res.get("errors"):
+                _LOG.error("MCP 同步失败详情：%s", res["errors"])
+                failure = _tool_error("GENERAL_RETRYABLE")
+                if not res.get("has_updates"):
+                    return failure
+                res = {**res, "errors": [{"db": item["db"], **failure} for item in res["errors"]]}
             return res
 
         elif tool_name == "wechat_get_word_cloud":
-            year = max(0, min(int(arguments.get("year") or 0), 2100))
+            try:
+                year = max(0, min(int(arguments.get("year") or 0), 2100))
+            except (TypeError, ValueError):
+                return _tool_error("INVALID_ARGUMENT")
             inc_mkt = bool(arguments.get("include_marketing", False))
             limit = self._bounded_limit(arguments.get("limit"), 30, 50)
             cname = str(arguments.get("contact_name") or "").strip()
@@ -1177,7 +1380,7 @@ class WeChatMCPServer:
                 "word_cloud": ov.get("word_cloud", [])[:limit],
             }
 
-        return {"error": f"未知工具: {tool_name}"}
+        return _tool_error("TOOL_NOT_AVAILABLE")
 
     @staticmethod
     def _format_mcp_content(tool_res: Any) -> List[Dict[str, Any]]:
@@ -1209,6 +1412,8 @@ class WeChatMCPServer:
                 req = json.loads(line)
             except Exception:
                 continue
+            if not isinstance(req, dict):
+                continue
 
             req_id = req.get("id")
             method = req.get("method")
@@ -1224,14 +1429,25 @@ class WeChatMCPServer:
                 sys.stdout.flush()
 
             elif method == "tools/call":
+                if not isinstance(params, dict):
+                    params = {}
                 tool_name = params.get("name")
                 args = params.get("arguments", {})
                 with contextlib.redirect_stdout(sys.stderr):
-                    tool_res = self.handle_tool_call(tool_name, args)
+                    try:
+                        tool_res = self.handle_tool_call(tool_name, args)
+                        content = self._format_mcp_content(tool_res)
+                    except Exception:
+                        _LOG.exception("MCP 工具响应生成失败")
+                        tool_res = _tool_error("GENERAL_RETRYABLE")
+                        content = self._format_mcp_content(tool_res)
+                result = {"content": content}
+                if isinstance(tool_res, dict) and "error" in tool_res:
+                    result["isError"] = True
                 resp = {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": {"content": self._format_mcp_content(tool_res)},
+                    "result": result,
                 }
                 sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
                 sys.stdout.flush()

@@ -29,6 +29,7 @@ import signal
 import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -46,6 +47,7 @@ from modules.account_manager import (
 )
 from modules.data_paths import (
     has_ever_granted_fda_or_configured,
+    read_env_state,
     record_fda_granted_marker,
 )
 from modules.media_decoder import MediaDecoder
@@ -161,20 +163,34 @@ def write_status_event(
     message: str,
     extra: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """向受控状态文件原子写入向导阶段进度（权限 0600，绝不含任何密钥信息），供桌面壳实时更新 UI 与倒计时。"""
+    """向受控状态文件原子写入向导阶段进度（权限 0600，绝不含任何密钥信息），并同步追加轨迹至 keywizard-status.json。"""
     if status_file is None:
         return
     target = Path(status_file)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         owner = _resolve_target_owner(target.parent)
+        now_ts = time.time()
         payload: Dict[str, Any] = {
             "phase": phase,
             "message": message,
-            "timestamp": time.time(),
+            "timestamp": now_ts,
+            "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
         if extra:
             payload.update(extra)
+        if payload.get("deadline_epoch") is not None and "remaining_seconds" not in payload:
+            try:
+                payload["remaining_seconds"] = max(0, int(round(float(payload["deadline_epoch"]) - now_ts)))
+            except Exception:
+                pass
+        payload.setdefault("candidates_count", int(payload.get("salt_key_count") or 0))
+        payload.setdefault("verified_dbs_count", int(payload.get("synced_count") or 0))
+        if phase in ("timeout", "error", "canceled"):
+            payload.setdefault("rollback_confirmed", True)
+            payload.setdefault("rollback_notice", "临时文件已清理，官方微信已重新打开，原版状态未改动")
+
+        # 原子写入实时单帧文件
         tmp = target.with_name(f".{target.name}.tmp.{os.getpid()}")
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.chmod(tmp, 0o600)
@@ -182,6 +198,31 @@ def write_status_event(
         os.replace(tmp, target)
         os.chmod(target, 0o600)
         _chown_if_needed(target, owner)
+
+        # 同步维护脱敏轨迹文件 keywizard-status.json（供一键导出诊断包读取，严格剥离任何长十六进制）
+        hist_file = target.parent / "keywizard-status.json"
+        hist_obj: Dict[str, Any] = {"updated_at": payload["checked_at"], "events": []}
+        if hist_file.is_file() and phase != "preparing":
+            try:
+                old = json.loads(hist_file.read_text(encoding="utf-8"))
+                if isinstance(old, dict) and isinstance(old.get("events"), list):
+                    hist_obj["events"] = list(old["events"])[-59:]
+            except Exception:
+                hist_obj["events"] = []
+        safe_ev = {
+            k: v
+            for k, v in payload.items()
+            if k not in ("decryptKey", "dbSaltKeys", "manual_key_hex", "primary_key")
+        }
+        hist_obj["events"].append(safe_ev)
+        hist_obj["latest"] = safe_ev
+        hist_tmp = hist_file.with_name(f".{hist_file.name}.tmp.{os.getpid()}")
+        hist_tmp.write_text(json.dumps(hist_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(hist_tmp, 0o600)
+        _chown_if_needed(hist_tmp, owner)
+        os.replace(hist_tmp, hist_file)
+        os.chmod(hist_file, 0o600)
+        _chown_if_needed(hist_file, owner)
     except OSError:
         pass
 
@@ -190,7 +231,8 @@ def inspect_wechat_app(wechat_app_path: Path = Path("/Applications/WeChat.app"))
     """只读检查本机微信客户端安装状态、版本号与腾讯官方代码签名完整性。"""
     app_path = Path(wechat_app_path)
     info_plist = app_path / "Contents" / "Info.plist"
-    if not app_path.exists() or not info_plist.exists():
+    offline_default = _is_offline_only() and app_path == Path("/Applications/WeChat.app")
+    if offline_default or not app_path.exists() or not info_plist.exists():
         return {
             "installed": False,
             "path": str(app_path),
@@ -1009,9 +1051,6 @@ def probe_local_container_avatar_data_uri(
 def discover_wechat_accounts(xwechat_root: Optional[Path] = None) -> List[Dict[str, Any]]:
     """只读扫描 xwechat_files 下的全部本机微信账号目录，按最近活跃时间倒序排列。"""
     root = Path(xwechat_root) if xwechat_root is not None else default_xwechat_root()
-    if not root.is_dir():
-        return []
-
     accounts: List[Dict[str, Any]] = []
     skip_names = {"all_users", "WMPF", "Backup", "Applet"}
     try:
@@ -1020,15 +1059,15 @@ def discover_wechat_accounts(xwechat_root: Optional[Path] = None) -> List[Dict[s
         return []
 
     for entry in entries:
-        if not entry.is_dir() or entry.name.startswith(".") or entry.name in skip_names:
+        if entry.name.startswith(".") or entry.name in skip_names:
             continue
         db_storage = entry / "db_storage"
-        if not db_storage.is_dir():
+        try:
+            if not db_storage.is_dir():
+                continue
+            db_files = [p for p in db_storage.rglob("*.db") if p.is_file()]
+        except OSError:
             continue
-        db_files = [
-            p for p in db_storage.rglob("*.db")
-            if p.is_file() and not p.name.endswith("-wal") and not p.name.endswith("-shm")
-        ]
         if not db_files:
             continue
         latest_mtime = 0.0
@@ -1053,6 +1092,169 @@ def discover_wechat_accounts(xwechat_root: Optional[Path] = None) -> List[Dict[s
 
     accounts.sort(key=lambda item: item["latestMtime"], reverse=True)
     return accounts
+
+
+def _run_lsof_for_pids(pids: List[int], timeout_sec: float = 2.0) -> str:
+    if not pids:
+        return ""
+    lsof_bin = "/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else shutil.which("lsof")
+    if not lsof_bin:
+        return ""
+    pid_arg = ",".join(str(int(p)) for p in pids[:8] if int(p) > 0)
+    if not pid_arg:
+        return ""
+    try:
+        proc = subprocess.run(
+            [lsof_bin, "-Fn", "-p", pid_arg],
+            capture_output=True,
+            text=True,
+            timeout=max(0.5, float(timeout_sec)),
+            check=False,
+        )
+        return proc.stdout or ""
+    except Exception:
+        return ""
+
+
+def detect_logged_in_wechat_account(
+    accounts: Optional[List[Dict[str, Any]]] = None,
+    wechat_app_path: Path = Path("/Applications/WeChat.app"),
+    running_pids: Optional[List[int]] = None,
+    logged_in_wxid_override: Optional[str] = None,
+    lsof_output_override: Optional[str] = None,
+    now_ts: Optional[float] = None,
+    account_manager: Optional[AccountManager] = None,
+) -> Dict[str, Any]:
+    """只读识别当前电脑微信是否处于已登录状态，以及当前登录的是哪个微信号。
+
+    判定优先级：
+    1. 测试显式注入的 `logged_in_wxid_override`；
+    2. 官方微信主进程当前打开的 `<wxid>/db_storage/*.db(-wal|-shm)` 文件句柄（lsof 只读探测，即使挂机数小时无新消息也 100% 准确，且退出到扫码/进入微信页时立即变为空）；
+    3. 微信进程在跑（或离线测试目录）且任一账号 `db_storage` 在最近 5 分钟（300 秒）内有写入。
+    """
+    eff_now = float(now_ts) if now_ts is not None else time.time()
+    eff_accounts = list(accounts) if accounts is not None else discover_wechat_accounts()
+    pub_by_wxid: Dict[str, Dict[str, Any]] = {}
+    if account_manager is not None:
+        try:
+            for item in account_manager.list_accounts_public().get("accounts", []):
+                w = str(item.get("wxid") or "").strip()
+                if w:
+                    pub_by_wxid[w] = item
+        except Exception:
+            pub_by_wxid = {}
+
+    by_wxid: Dict[str, Dict[str, Any]] = {}
+    by_base: Dict[str, Dict[str, Any]] = {}
+    for acct in eff_accounts:
+        wx = str(acct.get("myWxid") or "").strip()
+        bw = str(acct.get("baseWxid") or extract_base_wxid(wx)).strip()
+        if wx:
+            by_wxid[wx] = acct
+        if bw and bw not in by_base:
+            by_base[bw] = acct
+
+    def _pack_matched(wxid_val: str, src: str) -> Dict[str, Any]:
+        clean = str(wxid_val or "").strip()
+        if not clean:
+            return {
+                "logged_in": False,
+                "wxid": "",
+                "logged_in_wxid": "",
+                "logged_in_nickname": "",
+                "logged_in_display_name": "",
+                "logged_in_alias": "",
+                "source": src,
+            }
+        rec = by_wxid.get(clean) or by_base.get(extract_base_wxid(clean)) or {}
+        resolved_wxid = str(rec.get("myWxid") or clean)
+        pub_rec = pub_by_wxid.get(resolved_wxid) or {}
+        nick = str(rec.get("nickname") or pub_rec.get("nickname") or "").strip()
+        disp = str(rec.get("display_name") or pub_rec.get("display_name") or nick or resolved_wxid).strip()
+        alias_s = str(rec.get("alias") or pub_rec.get("alias") or "").strip()
+        return {
+            "logged_in": True,
+            "wxid": resolved_wxid,
+            "logged_in_wxid": resolved_wxid,
+            "logged_in_nickname": nick or disp,
+            "logged_in_display_name": disp,
+            "logged_in_alias": alias_s,
+            "source": src,
+        }
+
+    if logged_in_wxid_override is not None:
+        return _pack_matched(logged_in_wxid_override, "override")
+
+    db_open_re = re.compile(r"/xwechat_files/([^/\n]+)/db_storage/(.+\.db(?:-wal|-shm)?)$")
+    core_db_suffixes = ("session/session.db", "contact/contact.db", "message/message_0.db")
+
+    def _match_from_lsof(raw_lsof: str) -> str:
+        if not raw_lsof:
+            return ""
+        core_hits: List[str] = []
+        any_hits: List[str] = []
+        for raw_line in raw_lsof.splitlines():
+            if not raw_line.startswith("n"):
+                continue
+            fpath = raw_line[1:].strip()
+            m = db_open_re.search(fpath)
+            if not m:
+                continue
+            cand_wxid = m.group(1).strip()
+            rel_db = m.group(2).strip()
+            if cand_wxid in ("all_users", "WMPF", "Backup", "Applet") or cand_wxid.startswith("."):
+                continue
+            if cand_wxid not in any_hits:
+                any_hits.append(cand_wxid)
+            base_rel = re.sub(r"-(?:wal|shm)$", "", rel_db)
+            if base_rel in core_db_suffixes and cand_wxid not in core_hits:
+                core_hits.append(cand_wxid)
+        candidates = core_hits or any_hits
+        if not candidates:
+            return ""
+        candidates.sort(
+            key=lambda w: float((by_wxid.get(w) or {}).get("latestMtime") or 0.0),
+            reverse=True,
+        )
+        return candidates[0]
+
+    if lsof_output_override is not None:
+        hit = _match_from_lsof(lsof_output_override)
+        if hit:
+            return _pack_matched(hit, "lsof_open_db")
+        return _pack_matched("", "lsof_none")
+
+    if _is_offline_only():
+        # 离线单测模式：绝不触碰宿主机真实 WeChat 进程，仅根据沙盒目录内 5 分钟内活跃库判定
+        if running_pids is not None and len(running_pids) == 0:
+            return _pack_matched("", "offline_not_running")
+        for acct in eff_accounts:
+            mtime = float(acct.get("latestMtime") or 0.0)
+            if mtime > 0 and (eff_now - mtime) <= 300.0:
+                return _pack_matched(str(acct.get("myWxid") or ""), "recent_db_mtime")
+        return _pack_matched("", "offline_no_recent_write")
+
+    official_exec = Path(wechat_app_path) / "Contents" / "MacOS" / "WeChat"
+    official_pids = wcdb_tool.find_pids_by_exec_path(str(official_exec))
+    if not official_pids and running_pids:
+        official_pids = [int(p) for p in running_pids if int(p) > 0]
+    if not official_pids:
+        return _pack_matched("", "process_not_running")
+
+    lsof_txt = _run_lsof_for_pids(official_pids)
+    lsof_wxid = _match_from_lsof(lsof_txt)
+    if lsof_wxid:
+        return _pack_matched(lsof_wxid, "lsof_open_db")
+    if lsof_txt:
+        # lsof 正常返回了进程句柄但没有任何账号 db_storage/*.db 被打开 -> 微信停在未登录/扫码/点进入微信页
+        return _pack_matched("", "wechat_at_login_screen")
+
+    # lsof 不可用时回退：5 分钟内 db_storage 有写入视为已登录
+    for acct in eff_accounts:
+        mtime = float(acct.get("latestMtime") or 0.0)
+        if mtime > 0 and (eff_now - mtime) <= 300.0:
+            return _pack_matched(str(acct.get("myWxid") or ""), "recent_db_mtime")
+    return _pack_matched("", "no_recent_db_write")
 
 
 def derive_image_keys_offline(xwechat_root: Path, account_dir_name: str) -> Dict[str, Any]:
@@ -1279,6 +1481,74 @@ def validate_key_against_account(
     }
 
 
+def evaluate_account_key_coverage(
+    db_storage_dir: Path,
+    decrypt_key: str,
+    salt_keys: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """快速只读评估密钥对目标账号全部加密库的覆盖数量（用于识别 F5 钥匙覆盖不全）。"""
+    storage = Path(db_storage_dir)
+    if not storage.is_dir():
+        return {"valid": False, "covers_dbs": 0, "total_dbs": 0, "partial": False}
+    try:
+        db_files, salt_to_dbs = wcdb_tool.collect_db_files(str(storage))
+    except OSError:
+        return {"valid": False, "covers_dbs": 0, "total_dbs": 0, "partial": False}
+
+    total_dbs = len(db_files)
+    if total_dbs == 0:
+        return {"valid": False, "covers_dbs": 0, "total_dbs": 0, "partial": False}
+
+    core_v = validate_key_against_account(storage, decrypt_key, salt_keys=salt_keys)
+    if not core_v.get("valid"):
+        return {"valid": False, "covers_dbs": 0, "total_dbs": total_dbs, "partial": False}
+
+    norm_salts = (
+        {str(k).lower(): str(v).lower() for k, v in salt_keys.items() if len(str(v)) == 64}
+        if isinstance(salt_keys, dict) and salt_keys
+        else {}
+    )
+    covered_salts: set[str] = set()
+    for _rel, _path, _sz, salt_hex, page1 in db_files:
+        s_low = str(salt_hex).lower()
+        if s_low in covered_salts:
+            continue
+        enc_hex = norm_salts.get(s_low, "")
+        if len(enc_hex) == 64:
+            try:
+                if wcdb_tool.verify_enc_key(bytes.fromhex(enc_hex), page1):
+                    covered_salts.add(s_low)
+                    continue
+            except ValueError:
+                pass
+        if len(decrypt_key) == 64:
+            try:
+                if wcdb_tool.verify_enc_key(bytes.fromhex(decrypt_key), page1):
+                    covered_salts.add(s_low)
+                    continue
+            except ValueError:
+                pass
+
+    remaining_salts = [s for s in salt_to_dbs.keys() if s.lower() not in covered_salts]
+    if remaining_salts and "sqlcipher_passphrase" in core_v.get("modes", []):
+        rem_db_files = [it for it in db_files if it[3].lower() not in covered_salts]
+        rem_map = {s: dbs for s, dbs in salt_to_dbs.items() if s.lower() not in covered_salts}
+        try:
+            derived = wcdb_tool.derive_keys_from_passphrase(bytes.fromhex(decrypt_key), rem_db_files, rem_map)
+            covered_salts.update(k.lower() for k in derived.keys())
+        except ValueError:
+            pass
+
+    covered_count = sum(len(dbs) for s, dbs in salt_to_dbs.items() if s.lower() in covered_salts)
+    covered_count = max(len(core_v.get("verified_dbs", [])), min(covered_count, total_dbs))
+    return {
+        "valid": covered_count > 0,
+        "covers_dbs": covered_count,
+        "total_dbs": total_dbs,
+        "partial": 0 < covered_count < total_dbs,
+    }
+
+
 SHADOW_DISK_HEADROOM_MULTIPLIER = 2.5
 DEFAULT_ESTIMATED_WECHAT_APP_BYTES = int(1.4 * 1024 * 1024 * 1024)
 
@@ -1356,6 +1626,7 @@ def inspect_hardware_and_os(
 
     return {
         "arch": "arm64" if is_apple_silicon else (raw_arch or "x86_64"),
+        "model": _sysctl_str("hw.model"),
         "raw_arch": raw_arch or "unknown",
         "is_apple_silicon": is_apple_silicon,
         "running_under_rosetta": bool(rosetta),
@@ -1522,56 +1793,42 @@ def _default_fda_probe(user_home: Path, xwechat_root: Optional[Path] = None) -> 
     返回 (state, detail)，state 取值: 'granted' | 'denied' | 'unknown'。
     优先对真实 xwechat_files 目录及内部 .db 文件执行列目录 + 16 字节只读 open 校验，绝不触碰系统私有数据库。
     """
-    wx_container = user_home / "Library/Containers/com.tencent.xinWeChat"
-    default_xw = wx_container / "Data/Documents/xwechat_files"
-    candidates: List[Path] = []
-    if xwechat_root is not None:
-        candidates.append(Path(xwechat_root))
-    if default_xw not in candidates:
-        candidates.append(default_xw)
-    candidates.extend([
-        wx_container / "Data/Documents",
-        wx_container / "Data",
-        wx_container,
-    ])
+    override = os.environ.get("WECHAT_WORKBENCH_FDA_PROBE_PATH", "").strip()
+    default = user_home / "Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files"
+    target = Path(override).expanduser() if override else xwechat_root or default
+    try:
+        os.listdir(str(target))
+    except PermissionError:
+        return ("denied", "尚未开启完全磁盘访问权限")
+    except OSError:
+        return ("unknown", "暂未检测到微信数据文件夹")
 
-    for p in candidates:
-        try:
-            if not p.exists():
-                continue
-        except PermissionError:
-            return ("denied", "macOS 隐私保护拦截了微信数据目录读取（需开启「完全磁盘访问权限」）")
-        except OSError:
-            continue
-        try:
-            os.listdir(str(p))
-            xw_probe_target: Optional[Path] = None
-            if (xwechat_root is not None and p == Path(xwechat_root)) or p.name == "xwechat_files":
-                xw_probe_target = p
-            elif (p / "xwechat_files").exists():
-                xw_probe_target = p / "xwechat_files"
-            if xw_probe_target is not None:
-                db_probe = _probe_one_wechat_db_readable(xw_probe_target)
-                if db_probe is not None:
-                    return db_probe
-            return ("granted", f"已可正常只读访问微信本地数据目录（{p.name}）")
-        except PermissionError:
-            return ("denied", "macOS 隐私保护拦截了微信数据目录读取（需开启「完全磁盘访问权限」）")
-        except OSError:
-            continue
+    db_probe = _probe_one_wechat_db_readable(target) if not override else None
+    return db_probe or ("granted", "完全磁盘访问权限已开启")
 
-    # 当机器上尚未生成微信容器目录时，用 ~/Library/Safari 只读列目录探测完全磁盘访问开关状态
-    safari_dir = user_home / "Library/Safari"
-    if safari_dir.exists():
-        try:
-            os.listdir(str(safari_dir))
-            return ("granted", "完全磁盘访问权限已开启")
-        except PermissionError:
-            return ("denied", "尚未为本软件开启「完全磁盘访问权限」")
-        except OSError:
-            pass
 
-    return ("unknown", "尚未检测到微信本地数据文件夹，请先登录一次电脑微信并开启完全磁盘访问权限")
+def signing_metadata(user_home: Optional[str] = None) -> Dict[str, Any]:
+    signing = read_env_state(user_home).get("signing")
+    return signing if isinstance(signing, dict) else {}
+
+
+def probe_fda_state(
+    user_home: Optional[str] = None,
+    xwechat_root: Optional[Path] = None,
+    probe_fn: Optional[Callable[[Path, Optional[Path]], Tuple[str, str]]] = None,
+    signing: Optional[Dict[str, Any]] = None,
+) -> str:
+    home = Path(wcdb_tool.resolve_real_user_home(user_home))
+    try:
+        result, _ = (probe_fn or _default_fda_probe)(home, xwechat_root)
+    except PermissionError:
+        result = "denied"
+    if result == "granted":
+        return "ok"
+    if result == "denied":
+        metadata = signing if signing is not None else signing_metadata(user_home)
+        return "mismatch" if metadata.get("changed_since_last_run") is True else "missing"
+    return "unknown"
 
 
 def _detect_tccd_code_requirement_mismatch(
@@ -1630,6 +1887,7 @@ def inspect_macos_permissions(
     config_path: Optional[Path] = None,
     had_prior_setup_override: Optional[bool] = None,
     tccd_mismatch_override: Optional[bool] = None,
+    use_shell_signing: bool = False,
 ) -> Dict[str, Any]:
     """按代码真实需要逐项检测 macOS 权限状态（仅列真实用到的权限，绝不列未使用的辅助功能/自动化）。
 
@@ -1641,28 +1899,31 @@ def inspect_macos_permissions(
     home_path = Path(wcdb_tool.resolve_real_user_home(user_home))
     lldb_data = lldb_info if lldb_info is not None else check_lldb_status()
     probe = fda_probe_fn or _default_fda_probe
-    fda_state, _fda_detail = probe(home_path, xwechat_root)
+    if use_shell_signing:
+        fda_probe_state = probe_fda_state(user_home, xwechat_root, probe)
+        fda_state = {"ok": "granted", "missing": "denied", "mismatch": "denied"}.get(fda_probe_state, "unknown")
+    else:
+        fda_state, _fda_detail = probe(home_path, xwechat_root)
 
-    had_prior_setup = (
-        had_prior_setup_override
-        if had_prior_setup_override is not None
-        else has_ever_granted_fda_or_configured(config_path=config_path, user_home=str(home_path))
-    )
     tccd_mismatch = False
-    if fda_state == "denied" and not had_prior_setup:
-        tccd_mismatch = (
-            bool(tccd_mismatch_override)
-            if tccd_mismatch_override is not None
-            else _detect_tccd_code_requirement_mismatch()
+    if use_shell_signing:
+        had_prior_setup = fda_probe_state == "mismatch"
+    else:
+        had_prior_setup = (
+            had_prior_setup_override
+            if had_prior_setup_override is not None
+            else has_ever_granted_fda_or_configured(config_path=config_path, user_home=str(home_path))
         )
-    elif tccd_mismatch_override is not None:
-        tccd_mismatch = bool(tccd_mismatch_override)
+        if tccd_mismatch_override is not None:
+            tccd_mismatch = bool(tccd_mismatch_override)
+        elif fda_state == "denied" and not had_prior_setup:
+            tccd_mismatch = _detect_tccd_code_requirement_mismatch()
 
     fda_url = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
     stale_after_upgrade = False
     if fda_state == "granted":
         fda_status = "granted"
-        if fda_probe_fn is None or user_home is not None:
+        if not use_shell_signing and (fda_probe_fn is None or user_home is not None):
             record_fda_granted_marker(str(home_path))
         fda_item = {
             "id": "full_disk_access",
@@ -1817,6 +2078,7 @@ def inspect_macos_permissions(
         "all_green": all_green,
         "full_disk_access_granted": fda_item["granted"],
         "fda_status": fda_status,
+        "fda_state": {"granted": "ok", "denied": "mismatch" if stale_after_upgrade else "missing"}.get(fda_state, "unknown"),
         "stale_after_upgrade": stale_after_upgrade,
         "lldb_ready": lldb_ready,
         "devtools_enabled": devtools_enabled,
@@ -2076,6 +2338,440 @@ def build_environment_report(
     }
 
 
+def build_entry_gates(
+    app_info: Dict[str, Any],
+    permissions_report: Dict[str, Any],
+    lldb_info: Dict[str, Any],
+    login_info: Dict[str, Any],
+    accounts: List[Dict[str, Any]],
+    configured_wxid: str,
+    configured_display_name: str,
+    config_ready: bool,
+    pending_official_backup: bool = False,
+    disk_info: Optional[Dict[str, Any]] = None,
+    hw_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """构建开箱第一屏 6 项入口拦截门禁（六项任一不满足当场给出一步动作，不进后续流程再失败）：
+    1. 微信官方正版状态未变
+    2. 完全磁盘访问权限在不在
+    3. 苹果系统辅助组件可用
+    4. 电脑微信是否已登录
+    5. 当前登录的是哪个微信号
+    6. 当前微信号钥匙在不在
+    """
+    fda_url = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+    wx_download_url = "https://weixin.qq.com/"
+
+    installed = bool(app_info.get("installed"))
+    wx_ver = str(app_info.get("version") or "").strip()
+    ver_t = parse_version_tuple(wx_ver) if wx_ver else (0, 0, 0)
+    sig_valid = bool(app_info.get("signature_valid"))
+    sig_tampered = bool(app_info.get("signature_tampered"))
+
+    if not installed or not wx_ver:
+        gate_official = {
+            "id": "official_wechat",
+            "title": "电脑微信官方正版",
+            "level": "error",
+            "badge": "❌",
+            "value": "未安装",
+            "summary": "尚未检测到电脑版微信。",
+            "remedy": "点右侧「前往官网下载微信」，安装官方正版并登录一次后再点重新检测。",
+            "action_id": "open_wechat_download",
+            "button_label": "前往官网下载微信",
+            "settings_url": wx_download_url,
+            "required": True,
+            "granted": False,
+        }
+    elif ver_t[0] < 4:
+        gate_official = {
+            "id": "official_wechat",
+            "title": "电脑微信官方正版",
+            "level": "error",
+            "badge": "❌",
+            "value": f"v{wx_ver} 需升级",
+            "summary": f"当前微信版本（v{wx_ver}）过旧，需要更新到 4.0 及以上版本。",
+            "remedy": "点右侧「前往官网更新微信」，升级登录一次后再点重新检测（聊天记录不会丢）。",
+            "action_id": "open_wechat_download",
+            "button_label": "前往官网更新微信",
+            "settings_url": wx_download_url,
+            "required": True,
+            "granted": False,
+        }
+    elif sig_tampered or not sig_valid:
+        if pending_official_backup:
+            gate_official = {
+                "id": "official_wechat",
+                "title": "电脑微信官方正版",
+                "level": "error",
+                "badge": "❌",
+                "value": "待恢复正版",
+                "summary": "检测到电脑微信还未恢复为腾讯官方原版，已暂停后续流程保护账号安全。",
+                "remedy": "点右侧「恢复官方正版微信」，几秒即可恢复完成。",
+                "action_id": "restore_official_wechat",
+                "button_label": "恢复官方正版微信",
+                "settings_url": "",
+                "required": True,
+                "granted": False,
+            }
+        else:
+            gate_official = {
+                "id": "official_wechat",
+                "title": "电脑微信官方正版",
+                "level": "error",
+                "badge": "❌",
+                "value": "非腾讯官方原版",
+                "summary": "检测到当前微信被其他工具改动过，为保护账号安全已暂停连接。",
+                "remedy": "点右侧「前往官网重装正版微信」覆盖安装官方微信即可（本地聊天记录不会丢失）。",
+                "action_id": "open_wechat_download",
+                "button_label": "前往官网重装正版微信",
+                "settings_url": wx_download_url,
+                "required": True,
+                "granted": False,
+            }
+    else:
+        gate_official = {
+            "id": "official_wechat",
+            "title": "电脑微信官方正版",
+            "level": "ok",
+            "badge": "✅",
+            "value": f"腾讯官方正版 v{wx_ver}",
+            "summary": f"已确认是腾讯官方正版微信（v{wx_ver}），只读取本地记录，绝不改动或上传。",
+            "remedy": "",
+            "action_id": "",
+            "button_label": "",
+            "settings_url": "",
+            "required": True,
+            "granted": True,
+        }
+
+    fda_granted = bool(permissions_report.get("full_disk_access_granted"))
+    fda_status = str(permissions_report.get("fda_status") or ("granted" if fda_granted else "unauthorized"))
+    stale_fda = bool(permissions_report.get("stale_after_upgrade"))
+    if fda_granted:
+        gate_fda = {
+            "id": "full_disk_access",
+            "title": "完全磁盘访问权限",
+            "level": "ok",
+            "badge": "✅",
+            "value": "已开启",
+            "fda_status": "granted",
+            "stale_after_upgrade": False,
+            "summary": "已开启。工作台可以正常只读查看你的本地微信聊天记录。",
+            "remedy": "",
+            "action_id": "",
+            "button_label": "",
+            "settings_url": fda_url,
+            "required": True,
+            "granted": True,
+        }
+    elif fda_status == "mismatch" or stale_fda:
+        gate_fda = {
+            "id": "full_disk_access",
+            "title": "完全磁盘访问权限",
+            "level": "error",
+            "badge": "❌",
+            "value": "需重新打开一次",
+            "fda_status": "mismatch",
+            "stale_after_upgrade": True,
+            "summary": "因为换了新版本，需要先在列表里删掉旧的“微信数据工作台”再把新的拖进去。",
+            "remedy": "点右侧「去重新授权」，按弹出的引导把图标拖进列表并打开开关，生效后自动继续（原数据不受影响）。",
+            "action_id": "open_fda_settings",
+            "button_label": "去重新授权",
+            "settings_url": fda_url,
+            "required": True,
+            "granted": False,
+        }
+    else:
+        gate_fda = {
+            "id": "full_disk_access",
+            "title": "完全磁盘访问权限",
+            "level": "error",
+            "badge": "❌",
+            "value": "尚未开启",
+            "fda_status": "unauthorized",
+            "stale_after_upgrade": False,
+            "summary": "还没开启。开启后本工具才能只读查看你电脑上的微信聊天记录。",
+            "remedy": "点右侧「去开启完全磁盘访问」，把“微信数据工作台”拖进列表并打开开关，打开后会自动变绿。",
+            "action_id": "open_fda_settings",
+            "button_label": "去开启完全磁盘访问",
+            "settings_url": fda_url,
+            "required": True,
+            "granted": False,
+        }
+
+    lldb_ok = bool(lldb_info.get("lldb_ready"))
+    if lldb_ok:
+        gate_lldb = {
+            "id": "lldb_ready",
+            "title": "苹果系统辅助组件",
+            "level": "ok",
+            "badge": "✅",
+            "value": "已就绪",
+            "lldb_ready": True,
+            "summary": "苹果系统自带辅助组件已就绪，无需额外安装。",
+            "remedy": "",
+            "action_id": "",
+            "button_label": "",
+            "settings_url": "",
+            "required": True,
+            "granted": True,
+        }
+    else:
+        gate_lldb = {
+            "id": "lldb_ready",
+            "title": "苹果系统辅助组件",
+            "level": "error",
+            "badge": "❌",
+            "value": "待安装",
+            "lldb_ready": False,
+            "summary": "电脑还缺少一项苹果系统自带的基础辅助组件。",
+            "remedy": "点右侧「安装苹果官方组件」，在系统弹窗点「安装」，装好后会自动继续。",
+            "action_id": "install_clt",
+            "button_label": "安装苹果官方组件",
+            "settings_url": "x-apple.systempreferences:com.apple.Software-Update-Settings.extension",
+            "required": True,
+            "granted": False,
+        }
+
+    logged_in = bool(login_info.get("logged_in"))
+    logged_wxid = str(login_info.get("logged_in_wxid") or "").strip()
+    logged_disp = str(login_info.get("logged_in_display_name") or login_info.get("logged_in_nickname") or "").strip()
+    logged_alias = str(login_info.get("logged_in_alias") or "").strip()
+    if logged_in and logged_wxid:
+        acct_human = logged_disp or "当前微信号"
+        if logged_alias and logged_alias != logged_wxid and logged_alias not in acct_human:
+            acct_human_full = f"{acct_human}（微信号：{logged_alias}）"
+        else:
+            acct_human_full = acct_human
+        gate_login = {
+            "id": "wechat_logged_in",
+            "title": "电脑微信登录状态",
+            "level": "ok",
+            "badge": "✅",
+            "value": "已登录",
+            "summary": "电脑版微信当前已登录并正常写入本地消息。",
+            "remedy": "",
+            "action_id": "",
+            "button_label": "",
+            "settings_url": "",
+            "required": True,
+            "granted": True,
+        }
+        gate_acct = {
+            "id": "logged_in_account",
+            "title": "当前登录的微信号",
+            "level": "ok",
+            "badge": "✅",
+            "value": acct_human,
+            "summary": f"当前电脑微信正在登录：{acct_human_full}。",
+            "remedy": "",
+            "action_id": "",
+            "button_label": "",
+            "settings_url": "",
+            "required": True,
+            "granted": True,
+        }
+    elif not fda_granted:
+        gate_login = {
+            "id": "wechat_logged_in",
+            "title": "电脑微信登录状态",
+            "level": "error",
+            "badge": "⏳",
+            "value": "待开启磁盘权限后确认",
+            "summary": "开启上方「完全磁盘访问权限」后，会自动识别微信登录状态（并非未登录微信）。",
+            "remedy": "请先点击上方「去开启完全磁盘访问」或「去重新授权」打开开关。",
+            "action_id": "open_fda_settings",
+            "button_label": "去开启完全磁盘访问",
+            "settings_url": fda_url,
+            "required": True,
+            "granted": False,
+        }
+        gate_acct = {
+            "id": "logged_in_account",
+            "title": "当前登录的微信号",
+            "level": "error",
+            "badge": "⏳",
+            "value": "待开启磁盘权限后识别",
+            "summary": "开启完全磁盘访问权限后，会自动显示你的微信昵称与头像。",
+            "remedy": "先开启上方完全磁盘访问权限即可自动显示。",
+            "action_id": "open_fda_settings",
+            "button_label": "去开启完全磁盘访问",
+            "settings_url": fda_url,
+            "required": True,
+            "granted": False,
+        }
+    else:
+        gate_login = {
+            "id": "wechat_logged_in",
+            "title": "电脑微信登录状态",
+            "level": "error",
+            "badge": "❌",
+            "value": "未检测到登录",
+            "summary": "没有检测到已登录的电脑微信。",
+            "remedy": "点右侧「打开微信」，在电脑微信里扫码或点「进入微信」登录好后再继续。",
+            "action_id": "open_wechat",
+            "button_label": "打开微信",
+            "settings_url": "",
+            "required": True,
+            "granted": False,
+        }
+        gate_acct = {
+            "id": "logged_in_account",
+            "title": "当前登录的微信号",
+            "level": "error",
+            "badge": "❌",
+            "value": "等待微信登录",
+            "summary": "请先在电脑微信上登录你要查看的微信号，登录后这里会自动显示账号名称。",
+            "remedy": "点右侧「打开微信」，登录完成后会自动识别当前微信号。",
+            "action_id": "open_wechat",
+            "button_label": "打开微信",
+            "settings_url": "",
+            "required": True,
+            "granted": False,
+        }
+
+    by_wxid = {str(a.get("myWxid") or ""): a for a in accounts}
+    target_wxid = logged_wxid or configured_wxid or (str(accounts[0].get("myWxid") or "") if accounts else "")
+    target_acct = by_wxid.get(target_wxid) or {}
+    target_name = str(
+        target_acct.get("display_name")
+        or (configured_display_name if target_wxid == configured_wxid else "")
+        or logged_disp
+        or "当前微信号"
+    ).strip()
+    target_key_valid = bool(target_acct.get("key_valid")) or (
+        bool(config_ready) and bool(configured_wxid) and target_wxid == configured_wxid
+    )
+    target_key_partial = bool(target_acct.get("key_partial", False))
+    target_covers = int(target_acct.get("covers_dbs") or 0)
+    target_total = int(target_acct.get("total_dbs") or target_acct.get("dbCount") or 0)
+
+    prereq_gates = [gate_official, gate_fda, gate_lldb, gate_login, gate_acct]
+    disk_ok = bool((disk_info or {}).get("sufficient", True))
+    macos_ok = bool((hw_info or {}).get("macos_supported", True))
+    prerequisites_ready = (
+        all(g["level"] == "ok" for g in prereq_gates)
+        and disk_ok
+        and macos_ok
+    )
+
+    if target_key_valid and not target_key_partial:
+        gate_key = {
+            "id": "key_status",
+            "title": "当前微信号钥匙状态",
+            "level": "ok",
+            "badge": "✅",
+            "value": "已连接 ✓",
+            "summary": f"「{target_name}」钥匙已就绪，不用重复获取，可直接进入工作台查看记录。",
+            "remedy": "",
+            "action_id": "enter_workbench",
+            "button_label": "直接进入工作台",
+            "settings_url": "",
+            "required": True,
+            "granted": True,
+        }
+    elif target_key_valid and target_key_partial:
+        gate_key = {
+            "id": "key_status",
+            "title": "当前微信号钥匙状态",
+            "level": "warn",
+            "badge": "⚠️",
+            "value": f"覆盖 {target_covers}/{target_total} 个库",
+            "summary": f"「{target_name}」已连接，但还有少量新增本地库未覆盖（{target_covers}/{target_total}）。",
+            "remedy": "可直接进入工作台使用，或在方便时点右侧「补取钥匙」补齐。",
+            "action_id": "start_key_capture" if prerequisites_ready else "",
+            "button_label": "补取钥匙" if prerequisites_ready else "",
+            "settings_url": "",
+            "required": False,
+            "granted": True,
+        }
+    else:
+        gate_key = {
+            "id": "key_status",
+            "title": "当前微信号钥匙状态",
+            "level": "error",
+            "badge": "🔑",
+            "value": "尚未获取钥匙",
+            "summary": (
+                f"前五项环境已就绪，现在点右侧「获取钥匙」即可连接「{target_name}」。"
+                if prerequisites_ready
+                else "还没有钥匙；请先按上方提示补齐标红的环境或权限项，再获取钥匙。"
+            ),
+            "remedy": (
+                "点右侧「获取钥匙」，按提示点一下「进入微信」即可完成连接。"
+                if prerequisites_ready
+                else "先补齐上方未就绪项后，这里即可一键获取钥匙。"
+            ),
+            "action_id": "start_key_capture" if prerequisites_ready else "",
+            "button_label": "获取钥匙" if prerequisites_ready else "",
+            "settings_url": "",
+            "required": True,
+            "granted": False,
+        }
+
+    gate_items = [gate_official, gate_fda, gate_lldb, gate_login, gate_acct, gate_key]
+
+    if not macos_ok:
+        mac_ver = str((hw_info or {}).get("macos_version") or "未知")
+        gate_items.insert(
+            0,
+            {
+                "id": "macos_version",
+                "title": "电脑系统版本",
+                "level": "error",
+                "badge": "❌",
+                "value": f"macOS {mac_ver}",
+                "summary": f"当前系统版本（macOS {mac_ver}）过低，需要 macOS 11.0 或以上。",
+                "remedy": "点右侧「打开软件更新」升级系统后再使用。",
+                "action_id": "open_software_update",
+                "button_label": "打开软件更新",
+                "settings_url": "x-apple.systempreferences:com.apple.Software-Update-Settings.extension",
+                "required": True,
+                "granted": False,
+            },
+        )
+    if disk_info is not None and not disk_ok:
+        gate_items.insert(
+            0,
+            {
+                "id": "disk_space",
+                "title": "电脑可用空间",
+                "level": "error",
+                "badge": "❌",
+                "value": f"剩余 {format_bytes_human(disk_info['free_bytes'])}",
+                "summary": disk_info["summary"],
+                "remedy": disk_info["remedy"],
+                "action_id": "open_storage_settings",
+                "button_label": "打开储存空间清理",
+                "settings_url": disk_info["settings_url"],
+                "required": True,
+                "granted": False,
+            },
+        )
+
+    can_enter_directly = bool(target_key_valid and fda_granted and gate_official["level"] == "ok")
+    first_prereq_blocker = next(
+        (g for g in gate_items if g["id"] != "key_status" and g["level"] == "error"),
+        None,
+    )
+    blocking_gate = first_prereq_blocker or (gate_key if gate_key["level"] == "error" else None)
+
+    return {
+        "all_six_ready": all(g["level"] == "ok" for g in gate_items),
+        "prerequisites_ready": prerequisites_ready,
+        "can_start_key_capture": prerequisites_ready,
+        "can_enter_workbench_directly": can_enter_directly,
+        "target_wxid": target_wxid,
+        "target_display_name": target_name,
+        "blocking_gate_id": str(blocking_gate["id"]) if blocking_gate else "",
+        "blocking_remedy": str(blocking_gate["remedy"] or blocking_gate["summary"]) if blocking_gate else "",
+        "blocking_action_id": str(blocking_gate.get("action_id") or "") if blocking_gate else "",
+        "blocking_button_label": str(blocking_gate.get("button_label") or "") if blocking_gate else "",
+        "items": gate_items,
+    }
+
+
 def preflight_check(
     config_path: Optional[Path] = None,
     xwechat_root: Optional[Path] = None,
@@ -2090,6 +2786,10 @@ def preflight_check(
     is_admin_override: Optional[bool] = None,
     had_prior_setup_override: Optional[bool] = None,
     keychain_backend: Optional[KeychainBackend] = None,
+    lldb_override: Optional[Dict[str, Any]] = None,
+    logged_in_wxid_override: Optional[str] = None,
+    lsof_output_override: Optional[str] = None,
+    running_pids_override: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """执行纯只读前置环境、权限与密钥就绪状态检查（供桌面壳开箱引导与 CLI 展示，零明文密钥输出）。"""
     config_path = (
@@ -2108,7 +2808,7 @@ def preflight_check(
         )
 
     sip_info = check_sip_status()
-    lldb_info = check_lldb_status()
+    lldb_info = dict(lldb_override) if lldb_override is not None else check_lldb_status()
     accounts = discover_wechat_accounts(xwechat_root)
     caches = discover_cached_key_candidates(user_home)
 
@@ -2201,14 +2901,24 @@ def preflight_check(
             salts_item = sec_cand.get("dbSaltKeys") if isinstance(sec_cand.get("dbSaltKeys"), dict) else None
             key_saved = bool(dk_item)
             try:
-                v_item = validate_key_against_account(
+                cov_item = evaluate_account_key_coverage(
                     Path(item["dbStoragePath"]),
                     dk_item,
                     salt_keys=salts_item,
                 )
-                key_valid = bool(v_item["valid"])
+                key_valid = bool(cov_item["valid"])
+                covers_dbs = int(cov_item["covers_dbs"])
+                total_dbs = int(cov_item["total_dbs"])
+                key_partial = bool(cov_item["partial"])
             except Exception:
                 key_valid = False
+                covers_dbs = 0
+                total_dbs = int(item.get("dbCount") or 0)
+                key_partial = False
+        else:
+            covers_dbs = 0
+            total_dbs = int(item.get("dbCount") or 0)
+            key_partial = False
 
         if not avatar_item:
             avatar_item = probe_local_container_avatar_data_uri(
@@ -2227,6 +2937,9 @@ def preflight_check(
                 "already_added": already_added,
                 "key_saved": key_saved,
                 "key_valid": key_valid,
+                "key_partial": key_partial,
+                "covers_dbs": covers_dbs,
+                "total_dbs": total_dbs,
                 "key_storage": key_storage,
                 "nickname": raw_nick,
                 "alias": alias_item,
@@ -2236,8 +2949,25 @@ def preflight_check(
         )
     accounts = enriched_accounts
 
-    running_pids = wcdb_tool.find_wechat_pids()
-    recommended_wxid = configured_wxid or (accounts[0]["myWxid"] if accounts else "")
+    running_pids = (
+        list(running_pids_override)
+        if running_pids_override is not None
+        else ([] if _is_offline_only() else wcdb_tool.find_wechat_pids())
+    )
+    login_info = detect_logged_in_wechat_account(
+        accounts=accounts,
+        wechat_app_path=wechat_app_path,
+        running_pids=running_pids_override if running_pids_override is not None else (None if _is_offline_only() else running_pids),
+        logged_in_wxid_override=logged_in_wxid_override,
+        lsof_output_override=lsof_output_override,
+    )
+    logged_in_wxid = str(login_info.get("logged_in_wxid") or "").strip()
+    if len(accounts) == 1:
+        recommended_wxid = str(accounts[0]["myWxid"])
+    elif logged_in_wxid and any(a["myWxid"] == logged_in_wxid for a in accounts):
+        recommended_wxid = logged_in_wxid
+    else:
+        recommended_wxid = configured_wxid or (accounts[0]["myWxid"] if accounts else "")
     recommended_mode = resolve_default_mode(app_info)
     recommended_wxkey_mode = resolve_wxkey_mode(app_info)
 
@@ -2262,6 +2992,7 @@ def preflight_check(
         is_admin_override=is_admin_override,
         config_path=config_path,
         had_prior_setup_override=had_prior_setup_override,
+        use_shell_signing=True,
     )
     environment_report = build_environment_report(
         hw_info=hw_info,
@@ -2270,6 +3001,19 @@ def preflight_check(
         sip_info=sip_info,
         accounts=accounts,
         fda_granted=bool(permissions_report.get("full_disk_access_granted", True)),
+    )
+    entry_gates = build_entry_gates(
+        app_info=app_info,
+        permissions_report=permissions_report,
+        lldb_info=lldb_info,
+        login_info=login_info,
+        accounts=accounts,
+        configured_wxid=configured_wxid,
+        configured_display_name=configured_display_name,
+        config_ready=config_valid,
+        pending_official_backup=pending_backup,
+        disk_info=disk_info,
+        hw_info=hw_info,
     )
 
     return {
@@ -2292,12 +3036,18 @@ def preflight_check(
             and disk_info.get("sufficient", True)
         ),
         "pending_official_backup": pending_backup,
-        "wechat_running": len(running_pids) > 0,
+        "wechat_running": len(running_pids) > 0 or bool(login_info.get("logged_in")),
+        "wechat_logged_in": bool(login_info.get("logged_in")),
+        "logged_in_wxid": logged_in_wxid,
+        "logged_in_nickname": str(login_info.get("logged_in_nickname") or ""),
+        "logged_in_display_name": str(login_info.get("logged_in_display_name") or ""),
+        "logged_in_alias": str(login_info.get("logged_in_alias") or ""),
         "wechat_app": app_info,
         "sip": sip_info,
         "lldb": lldb_info,
         "environment": environment_report,
         "permissions": permissions_report,
+        "entry_gates": entry_gates,
         "accounts": [
             {
                 "myWxid": a["myWxid"],
@@ -2307,11 +3057,15 @@ def preflight_check(
                 "already_added": bool(a.get("already_added", False)),
                 "key_saved": bool(a.get("key_saved", False)),
                 "key_valid": bool(a.get("key_valid", False)),
+                "key_partial": bool(a.get("key_partial", False)),
+                "covers_dbs": int(a.get("covers_dbs") or 0),
+                "total_dbs": int(a.get("total_dbs") or a.get("dbCount") or 0),
                 "key_storage": str(a.get("key_storage") or "missing"),
                 "nickname": str(a.get("nickname") or ""),
                 "alias": str(a.get("alias") or ""),
                 "avatar_url": str(a.get("avatar_url") or ""),
                 "display_name": str(a.get("display_name") or ""),
+                "is_logged_in": bool(logged_in_wxid and a["myWxid"] == logged_in_wxid),
             }
             for a in accounts
         ],

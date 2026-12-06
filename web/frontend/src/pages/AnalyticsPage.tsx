@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ImperativePanelHandle, Panel, PanelGroup } from 'react-resizable-panels';
 import { Plus, RefreshCw } from 'lucide-react';
-import { apiGet } from '../api/client';
+import { apiGet, errorTitle } from '../api/client';
 import { Avatar } from '../components/ui/Avatar';
 import { EChartBox } from '../components/ui/EChartBox';
 import { ResizeHandle } from '../components/ui/ResizeHandle';
@@ -95,7 +95,7 @@ export const AnalyticsPage: React.FC = () => {
         );
         setOverview(res);
       } catch (err) {
-        setOverviewError(err instanceof Error ? err.message : '计算全局统计失败');
+        setOverviewError(errorTitle(err, '计算全局统计失败'));
       } finally {
         setLoadingOverview(false);
       }

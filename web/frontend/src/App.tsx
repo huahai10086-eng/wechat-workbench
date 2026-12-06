@@ -14,6 +14,9 @@ import { KeySetupWizardModal } from './components/overlays/KeySetupWizardModal';
 import { VideoPlayerModal } from './components/overlays/VideoPlayerModal';
 import { ResizeHandle } from './components/ui/ResizeHandle';
 import { WorkbenchProvider, useWorkbench } from './context/WorkbenchContext';
+import { HealthProvider } from './context/HealthContext';
+import { HealthBar } from './components/health/HealthBar';
+import { HealthActionButton } from './components/health/HealthActionButton';
 import { AgentPage } from './pages/AgentPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AnnualReportPage } from './pages/AnnualReportPage';
@@ -32,7 +35,7 @@ const DEFAULT_SESSION_SIZE = 22;
 const DEFAULT_DRAWER_SIZE = 24;
 
 const WorkbenchShell: React.FC = () => {
-  const { currentView, drawerOpen, toastMessage, accountVersion } = useWorkbench();
+  const { currentView, drawerOpen, toastMessage, toastActions, accountVersion } = useWorkbench();
 
   const navPanelRef = useRef<ImperativePanelHandle | null>(null);
   const sessionPanelRef = useRef<ImperativePanelHandle | null>(null);
@@ -147,8 +150,13 @@ const WorkbenchShell: React.FC = () => {
     : 100 - navDefault;
 
   return (
-    <div className="workbench-shell" data-testid="workbench-shell">
+    <div className="workbench-shell has-health" data-testid="workbench-shell">
       <AppLockOverlay />
+
+      {/* 顶部体检条：只渲染后端 /api/health 给的状态，全绿时收成一行 */}
+      <HealthBar />
+
+      <div className="workbench-body">
 
       {/* 四栏可拖拽工作台（自动持久化记忆宽度 + 双击任意分隔线复位默认宽度） */}
       <PanelGroup
@@ -241,6 +249,7 @@ const WorkbenchShell: React.FC = () => {
           </>
         ) : null}
       </PanelGroup>
+      </div>
 
       {/* 全局覆盖层：⌘K 命令面板、多账号与钥匙安全弹窗、取钥匙向导、图片/视频查看窗、好友朋友圈弹窗 */}
       <CommandPalette />
@@ -257,10 +266,17 @@ const WorkbenchShell: React.FC = () => {
             animate={{ opacity: 1, y: 0, x: '-50%' }}
             exit={{ opacity: 0, y: 8, x: '-50%' }}
             transition={{ duration: 0.16 }}
-            className="wx-toast"
+            className={`wx-toast${toastActions.length ? ' has-actions' : ''}`}
             role="status"
           >
-            {toastMessage}
+            <span>{toastMessage}</span>
+            {toastActions.length ? (
+              <span className="wx-toast-actions">
+                {toastActions.slice(0, 2).map((a) => (
+                  <HealthActionButton key={`${a.kind}:${a.label}`} action={a} variant="secondary" />
+                ))}
+              </span>
+            ) : null}
           </motion.div>
         ) : null}
       </AnimatePresence>
@@ -271,7 +287,9 @@ const WorkbenchShell: React.FC = () => {
 export const App: React.FC = () => (
   <MotionConfig reducedMotion="user">
     <WorkbenchProvider>
-      <WorkbenchShell />
+      <HealthProvider>
+        <WorkbenchShell />
+      </HealthProvider>
     </WorkbenchProvider>
   </MotionConfig>
 );

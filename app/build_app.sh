@@ -7,14 +7,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+COMPILE_ONLY=0
+if [[ "${1:-}" == "--compile-only" || "${WECHAT_COMPILE_ONLY:-0}" == "1" ]]; then
+  COMPILE_ONLY=1
+fi
 OUT_DIR="${1:-${REPO_ROOT}/dist}"
 APP_BUNDLE="${OUT_DIR}/微信数据工作台.app"
 BUNDLE_ID="com.local.wechat.workbench"
 SIGN_IDENTITY="${WECHAT_WORKBENCH_SIGN_IDENTITY:-}"
 SIGN_KEYCHAIN="${WECHAT_SIGNING_KEYCHAIN:-}"
-
-rm -rf "${APP_BUNDLE}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
 SWIFT_SOURCES=(
   "${SCRIPT_DIR}/KeyWizardCore.swift"
@@ -39,8 +40,23 @@ trap 'rm -rf "${BUILD_TMP}"' EXIT
   -L"${SDK_PATH}/usr/lib/swift" -L"${SWIFT_BIN_DIR}/../lib/swift/macosx" \
   -Wl,-rpath,/usr/lib/swift \
   -framework Cocoa -framework WebKit \
-  -o "${APP_BUNDLE}/Contents/MacOS/wechat_workbench"
-chmod 0755 "${APP_BUNDLE}/Contents/MacOS/wechat_workbench"
+  -o "${BUILD_TMP}/wechat_workbench"
+
+if [[ "${COMPILE_ONLY}" == "1" ]]; then
+  echo "[+] Swift 编译与链接校验通过 (--compile-only)"
+  exit 0
+fi
+
+if [[ "${OUT_DIR}" == "/Applications" || "${APP_BUNDLE}" == "/Applications/微信数据工作台.app" ]]; then
+  if [[ "${WECHAT_ALLOW_INSTALL_APPLICATIONS:-0}" != "1" ]]; then
+    echo "[-] 已拦截直接覆盖 /Applications/微信数据工作台.app" >&2
+    exit 2
+  fi
+fi
+
+rm -rf "${APP_BUNDLE}"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+install -m 0755 "${BUILD_TMP}/wechat_workbench" "${APP_BUNDLE}/Contents/MacOS/wechat_workbench"
 
 CORE_DST="${APP_BUNDLE}/Contents/Resources/workbench_core"
 mkdir -p \
@@ -58,6 +74,7 @@ cp "${REPO_ROOT}/cli.py" \
    "${REPO_ROOT}/demo_data.py" \
    "${REPO_ROOT}/LICENSE" \
    "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" \
+   "${REPO_ROOT}/THIRD_PARTY_FRONTEND_LICENSES.txt" \
    "${CORE_DST}/"
 cp "${REPO_ROOT}/config/wordcloud_blacklist.json" "${CORE_DST}/config/"
 
@@ -112,7 +129,7 @@ if [[ -e "${CORE_DST}/config.json" || -e "${CORE_DST}/decrypted" || -e "${CORE_D
 fi
 
 cat > "${CORE_DST}/.bundled_app_runtime" <<'JSON'
-{"version": "2.2.1", "build": "5"}
+{"version": "2.2.2", "build": "6"}
 JSON
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
@@ -131,9 +148,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.1</string>
+    <string>2.2.2</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>

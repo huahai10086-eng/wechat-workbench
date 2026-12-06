@@ -529,11 +529,13 @@ struct Runner {
     }
 
     static func main() {
-        // A. 版本分支：4.2+ 默认 lldb42，4.1.15 默认 lldb，4.1.8 旧版 scan
-        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.2.0")) == .lldb42, "4.2.0 must default to lldb42")
-        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.2.5")) == .lldb42, "4.2.5 must default to lldb42")
-        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.1.15")) == .lldb, "4.1.15 must default to lldb")
-        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.1.10")) == .lldb, "4.1.10 must default to lldb")
+        // A. 版本分支：4.1.10+ 与 4.2+ 默认一律 wxkey，4.0~4.1.9 旧版保留 scan
+        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.2.0")) == .wxkey, "4.2.0 must default to wxkey")
+        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.2.1")) == .wxkey, "4.2.1 must default to wxkey")
+        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.2.5")) == .wxkey, "4.2.5 must default to wxkey")
+        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.1.15")) == .wxkey, "4.1.15 must default to wxkey")
+        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.1.10")) == .wxkey, "4.1.10 must default to wxkey")
+        expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.1.5")) == .scan, "4.1.5 should use legacy scan")
         expect(KeyWizardStrategy.recommendedMode(for: makePreflight(version: "4.1.8")) == .scan, "4.1.8 should use legacy scan")
 
         let restoreCmd = KeyWizardStrategy.buildRestoreShellCommand(
@@ -561,7 +563,7 @@ struct Runner {
         // C. 向导状态机：正向流 (ready -> authorizing -> waitingRelogin 倒计时 -> syncing -> succeeded)
         let sm = KeyWizardStateMachine(initialMode: .lldb)
         sm.resetWithPreflight(makePreflight(version: "4.1.15"))
-        expect(sm.stage == .ready(recommendedMode: .lldb), "initial ready lldb")
+        expect(sm.stage == .ready(recommendedMode: .wxkey), "initial ready wxkey")
 
         sm.beginFlow(mode: .lldb, timeoutSeconds: 180)
         expect(sm.stage == .authorizing(mode: .lldb), "enters authorizing")
@@ -650,7 +652,7 @@ struct Runner {
         // F. 微信 4.2+ 向导状态机完整迁移 (ready(.lldb42) -> authorizing -> preparingBundle42 -> waitingRelogin(is42Mode: true) -> restoringSignature42 -> syncing -> succeeded(restoredOfficialSig: true))
         let sm42 = KeyWizardStateMachine(initialMode: .lldb42)
         sm42.resetWithPreflight(makePreflight(version: "4.2.0"))
-        expect(sm42.stage == .ready(recommendedMode: .lldb42), "initial ready lldb42")
+        expect(sm42.stage == .ready(recommendedMode: .wxkey), "initial ready wxkey")
         sm42.beginFlow(mode: .lldb42, timeoutSeconds: 180)
         expect(sm42.stage == .authorizing(mode: .lldb42), "4.2 enters authorizing")
         sm42.applyStatusEvent(WizardStatusFileEvent(phase: "temp_signing", message: "临时改签名约1分钟"), nowEpoch: t0)

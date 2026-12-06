@@ -8,7 +8,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { apiGet, apiPost } from '../api/client';
+import { apiGet, apiPost, errorTitle } from '../api/client';
 import { ResizeHandle } from '../components/ui/ResizeHandle';
 import { EmptyState } from '../components/ui/StateViews';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -130,7 +130,7 @@ export const AgentPage: React.FC = () => {
         ...prev,
         {
           role: 'assistant',
-          content: `提问未完成：${err instanceof Error ? err.message : '请求异常'}`,
+          content: errorTitle(err, '这次提问没完成，稍后再试一次'),
         },
       ]);
     } finally {

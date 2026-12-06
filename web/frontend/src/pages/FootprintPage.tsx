@@ -20,6 +20,7 @@ export const FootprintPage: React.FC = () => {
     setCurrentView,
     refreshStatus,
     showToast,
+    showError,
   } = useWorkbench();
 
   const [mode, setMode] = useState<'my' | 'relation'>(footprintInitialMode || 'my');
@@ -108,7 +109,7 @@ export const FootprintPage: React.FC = () => {
       showToast('AI 足迹复盘已存入灵感信箱');
       setCurrentView('inbox');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '生成足迹总结失败');
+      showError(err, '生成足迹总结失败');
     }
   };
 
@@ -122,7 +123,7 @@ export const FootprintPage: React.FC = () => {
       });
       showToast(`已导出足迹至 exports/${res.file_name}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '导出失败');
+      showError(err, '导出失败');
     }
   };
 

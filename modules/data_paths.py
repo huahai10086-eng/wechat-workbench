@@ -11,7 +11,7 @@
    - 若通过打包 `.app` 启动，且 `~/Library/Application Support/微信数据工作台/` 下尚无配置，
      但检测到本机历史开发目录（如 `~/local-wechat-extractor` 或 `~/Documents/github/local-wechat-extractor`）
      中已存在 `config.json` 或已解密库，则继续原地使用老目录，不搬迁、不覆盖、不丢任何数据，
-     并将解析指针记录在 Application Support 下避免后续重复探测。
+     显式修复时将解析指针记录在 Application Support 下。
 3. 开发态与测试态 100% 兼容：
    - 若设置了环境变量 `WECHAT_WORKBENCH_DATA_DIR`，优先使用该目录；
    - 若直接从 Git 仓库运行 `python3 cli.py`（非 `.app/Contents/Resources/workbench_core`），默认继续使用仓库根目录。
@@ -20,10 +20,13 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 APP_SUPPORT_FOLDER_NAME = "微信数据工作台"
+WORKBENCH_VERSION = "2.2.2"
+WORKBENCH_BUILD = "6"
 BUNDLED_RUNTIME_MARKER = ".bundled_app_runtime"
 DATA_POINTER_FILENAME = "data_root_pointer.json"
 ENV_STATE_FILENAME = "env.json"
@@ -42,6 +45,23 @@ def resolve_user_home(user_home: Optional[str] = None) -> Path:
 def default_app_support_dir(user_home: Optional[str] = None) -> Path:
     home = resolve_user_home(user_home)
     return home / "Library" / "Application Support" / APP_SUPPORT_FOLDER_NAME
+
+
+def read_env_state(user_home: Optional[str] = None) -> dict:
+    """读取桌面壳维护的 env.json。"""
+    try:
+        value = json.loads((default_app_support_dir(user_home) / ENV_STATE_FILENAME).read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def workbench_port(default: int = 28765) -> int:
+    try:
+        port = int(os.environ.get("WECHAT_WORKBENCH_PORT", ""))
+    except ValueError:
+        return default
+    return port if 0 < port <= 65535 else default
 
 
 def is_bundled_app_runtime(code_root: Path) -> bool:
@@ -99,22 +119,18 @@ def _has_existing_workbench_data(directory: Path) -> bool:
     return False
 
 
-def _save_pointer_safely(pointer_file: Path, data_root: Path, mode: str) -> None:
+def save_data_root_pointer(pointer_file: Path, data_root: Path) -> None:
+    pointer_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    payload = json.dumps({"data_root": str(data_root), "mode": "healed"}, ensure_ascii=False) + "\n"
+    tmp = None
     try:
-        pointer_file.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(pointer_file.parent, 0o700)
-        tmp = pointer_file.with_name(f".{pointer_file.name}.tmp.{os.getpid()}")
-        payload = json.dumps(
-            {"data_root": str(data_root), "mode": mode},
-            ensure_ascii=False,
-            indent=2,
-        ) + "\n"
-        tmp.write_text(payload, encoding="utf-8")
-        os.chmod(tmp, 0o600)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=pointer_file.parent, delete=False) as handle:
+            tmp = Path(handle.name)
+            handle.write(payload)
         os.replace(tmp, pointer_file)
-        os.chmod(pointer_file, 0o600)
-    except OSError:
-        pass
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def resolve_data_root(
@@ -136,31 +152,28 @@ def resolve_data_root(
         else Path(__file__).resolve().parent.parent
     )
 
-    # 直接在开发仓库运行 cli.py / pytest 时保持仓库根目录行为不变
+    app_support = default_app_support_dir(user_home)
+    pointer_file = app_support / DATA_POINTER_FILENAME
+    env_root = read_env_state(user_home).get("data_root")
+    try:
+        pointer = json.loads(pointer_file.read_text(encoding="utf-8"))
+        saved_root = pointer.get("data_root") if isinstance(pointer, dict) else None
+    except (OSError, ValueError):
+        saved_root = None
+
+    saved_path = Path(saved_root).expanduser() if isinstance(saved_root, str) and saved_root.strip() else None
+    if isinstance(env_root, str) and env_root.strip():
+        env_path = Path(env_root).expanduser()
+        if _has_existing_workbench_data(env_path) or saved_path is None or not _has_existing_workbench_data(saved_path):
+            return env_path
+    if saved_path is not None and _has_existing_workbench_data(saved_path):
+        return saved_path
+
     if not is_bundled_app_runtime(resolved_code):
         return resolved_code
 
-    app_support = default_app_support_dir(user_home)
-
-    # 1. 新位置已有配置或解密库 -> 直接用 Application Support
     if _has_existing_workbench_data(app_support):
         return app_support
-
-    # 2. 已缓存过有效老目录指针（env.json / data_root_pointer.json）-> 若指向的老目录仍有配置/解密数据则继续沿用；
-    #    注意：绝不信任指向空 app_support 的指针（防止授权前探测失败写下空指针把老目录永久屏蔽）
-    env_file = app_support / ENV_STATE_FILENAME
-    pointer_file = app_support / DATA_POINTER_FILENAME
-    for state_file in (env_file, pointer_file):
-        if state_file.is_file():
-            try:
-                meta = json.loads(state_file.read_text(encoding="utf-8"))
-                saved_str = str(meta.get("data_root") or "").strip()
-                if saved_str:
-                    saved_path = Path(saved_str).expanduser()
-                    if saved_path != app_support and _has_existing_workbench_data(saved_path):
-                        return saved_path
-            except Exception:
-                pass
 
     # 3. 打包版 .app 无环境变量时自识别老用户历史开发目录（与 Swift WorkbenchDataRootResolver 同一规则）
     if os.environ.get("WECHAT_SKIP_LEGACY_DEV_PROBE", "").strip() != "1":
@@ -171,16 +184,8 @@ def resolve_data_root(
         ]
         for cand in legacy_candidates:
             if _has_existing_workbench_data(cand):
-                _save_pointer_safely(env_file, cand, mode="legacy_preserved")
-                _save_pointer_safely(pointer_file, cand, mode="legacy_preserved")
                 return cand
 
-    # 4. 全新用户（或尚未授予文稿权限）：初始化并返回 Application Support，但不落盘空指针以免锁死后续老目录探测
-    try:
-        app_support.mkdir(parents=True, exist_ok=True)
-        os.chmod(app_support, 0o700)
-    except OSError:
-        pass
     return app_support
 
 

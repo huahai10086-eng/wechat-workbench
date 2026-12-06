@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Compass, ExternalLink, MapPin, RefreshCw, Search, UserCheck, X } from 'lucide-react';
 import { Virtuoso } from 'react-virtuoso';
-import { apiGet } from '../api/client';
+import { apiGet, errorTitle } from '../api/client';
 import { Avatar } from '../components/ui/Avatar';
 import { EmptyState, ErrorState } from '../components/ui/StateViews';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -60,7 +60,7 @@ export const MomentsPage: React.FC = () => {
         if (reset) setFreshness(res.freshness || null);
       } catch (err) {
         if (reset) {
-          setError(err instanceof Error ? err.message : '读取朋友圈记录失败');
+          setError(errorTitle(err, '读取朋友圈记录失败'));
         }
       } finally {
         setLoading(false);

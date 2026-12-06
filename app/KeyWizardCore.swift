@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // MARK: - JSON Models for CLI & Real-Time Status IPC
 
@@ -57,11 +58,15 @@ public struct AccountCandidate: Decodable, Equatable {
     public let already_added: Bool?
     public let key_saved: Bool?
     public let key_valid: Bool?
+    public let key_partial: Bool?
+    public let covers_dbs: Int?
+    public let total_dbs: Int?
     public let key_storage: String?
     public let nickname: String?
     public let alias: String?
     public let avatar_url: String?
     public let display_name: String?
+    public let is_logged_in: Bool?
 
     public var isAlreadyConnected: Bool {
         if let kv = key_valid { return kv }
@@ -95,11 +100,15 @@ public struct AccountCandidate: Decodable, Equatable {
         already_added: Bool? = nil,
         key_saved: Bool? = nil,
         key_valid: Bool? = nil,
+        key_partial: Bool? = nil,
+        covers_dbs: Int? = nil,
+        total_dbs: Int? = nil,
         key_storage: String? = nil,
         nickname: String? = nil,
         alias: String? = nil,
         avatar_url: String? = nil,
-        display_name: String? = nil
+        display_name: String? = nil,
+        is_logged_in: Bool? = nil
     ) {
         self.myWxid = myWxid
         self.dbPath = dbPath
@@ -108,11 +117,15 @@ public struct AccountCandidate: Decodable, Equatable {
         self.already_added = already_added
         self.key_saved = key_saved
         self.key_valid = key_valid
+        self.key_partial = key_partial
+        self.covers_dbs = covers_dbs
+        self.total_dbs = total_dbs
         self.key_storage = key_storage
         self.nickname = nickname
         self.alias = alias
         self.avatar_url = avatar_url
         self.display_name = display_name
+        self.is_logged_in = is_logged_in
     }
 }
 
@@ -129,6 +142,7 @@ public struct PreflightCheckItem: Decodable, Equatable {
     public let granted: Bool?
     public let fda_status: String?
     public let stale_after_upgrade: Bool?
+    public let action_id: String?
     public let button_label: String?
     public let lldb_ready: Bool?
     public let devtools_enabled: Bool?
@@ -149,6 +163,7 @@ public struct PreflightCheckItem: Decodable, Equatable {
         granted: Bool? = nil,
         fda_status: String? = nil,
         stale_after_upgrade: Bool? = nil,
+        action_id: String? = nil,
         button_label: String? = nil,
         lldb_ready: Bool? = nil,
         devtools_enabled: Bool? = nil,
@@ -168,6 +183,7 @@ public struct PreflightCheckItem: Decodable, Equatable {
         self.granted = granted
         self.fda_status = fda_status
         self.stale_after_upgrade = stale_after_upgrade
+        self.action_id = action_id
         self.button_label = button_label
         self.lldb_ready = lldb_ready
         self.devtools_enabled = devtools_enabled
@@ -242,6 +258,46 @@ public struct PermissionsReport: Decodable, Equatable {
     }
 }
 
+public struct EntryGatesReport: Decodable, Equatable {
+    public let all_six_ready: Bool
+    public let prerequisites_ready: Bool
+    public let can_start_key_capture: Bool
+    public let can_enter_workbench_directly: Bool
+    public let target_wxid: String?
+    public let target_display_name: String?
+    public let blocking_gate_id: String?
+    public let blocking_remedy: String?
+    public let blocking_action_id: String?
+    public let blocking_button_label: String?
+    public let items: [PreflightCheckItem]
+
+    public init(
+        all_six_ready: Bool,
+        prerequisites_ready: Bool,
+        can_start_key_capture: Bool,
+        can_enter_workbench_directly: Bool,
+        target_wxid: String? = nil,
+        target_display_name: String? = nil,
+        blocking_gate_id: String? = nil,
+        blocking_remedy: String? = nil,
+        blocking_action_id: String? = nil,
+        blocking_button_label: String? = nil,
+        items: [PreflightCheckItem]
+    ) {
+        self.all_six_ready = all_six_ready
+        self.prerequisites_ready = prerequisites_ready
+        self.can_start_key_capture = can_start_key_capture
+        self.can_enter_workbench_directly = can_enter_workbench_directly
+        self.target_wxid = target_wxid
+        self.target_display_name = target_display_name
+        self.blocking_gate_id = blocking_gate_id
+        self.blocking_remedy = blocking_remedy
+        self.blocking_action_id = blocking_action_id
+        self.blocking_button_label = blocking_button_label
+        self.items = items
+    }
+}
+
 public struct KeyPreflightResponse: Decodable, Equatable {
     public let status: String
     public let data_root: String?
@@ -257,11 +313,17 @@ public struct KeyPreflightResponse: Decodable, Equatable {
     public let wxkey_ready: Bool?
     public let pending_official_backup: Bool?
     public let wechat_running: Bool
+    public let wechat_logged_in: Bool?
+    public let logged_in_wxid: String?
+    public let logged_in_nickname: String?
+    public let logged_in_display_name: String?
+    public let logged_in_alias: String?
     public let wechat_app: WeChatAppStatus
     public let sip: SipStatus
     public let lldb: LldbStatus
     public let environment: EnvironmentReport?
     public let permissions: PermissionsReport?
+    public let entry_gates: EntryGatesReport?
     public let accounts: [AccountCandidate]
     public let external_cache_available: Bool
     public let external_cache_sources: [String]
@@ -281,11 +343,17 @@ public struct KeyPreflightResponse: Decodable, Equatable {
         wxkey_ready: Bool? = nil,
         pending_official_backup: Bool? = nil,
         wechat_running: Bool,
+        wechat_logged_in: Bool? = nil,
+        logged_in_wxid: String? = nil,
+        logged_in_nickname: String? = nil,
+        logged_in_display_name: String? = nil,
+        logged_in_alias: String? = nil,
         wechat_app: WeChatAppStatus,
         sip: SipStatus,
         lldb: LldbStatus,
         environment: EnvironmentReport? = nil,
         permissions: PermissionsReport? = nil,
+        entry_gates: EntryGatesReport? = nil,
         accounts: [AccountCandidate],
         external_cache_available: Bool,
         external_cache_sources: [String]
@@ -304,11 +372,17 @@ public struct KeyPreflightResponse: Decodable, Equatable {
         self.wxkey_ready = wxkey_ready
         self.pending_official_backup = pending_official_backup
         self.wechat_running = wechat_running
+        self.wechat_logged_in = wechat_logged_in
+        self.logged_in_wxid = logged_in_wxid
+        self.logged_in_nickname = logged_in_nickname
+        self.logged_in_display_name = logged_in_display_name
+        self.logged_in_alias = logged_in_alias
         self.wechat_app = wechat_app
         self.sip = sip
         self.lldb = lldb
         self.environment = environment
         self.permissions = permissions
+        self.entry_gates = entry_gates
         self.accounts = accounts
         self.external_cache_available = external_cache_available
         self.external_cache_sources = external_cache_sources
@@ -417,14 +491,22 @@ public enum KeyFetchMode: String, Equatable {
     case wxkey = "wxkey"
     case wxkey41 = "wxkey_41"
     case wxkey42 = "wxkey_42"
+    /// 已弃用（DEPRECATED）：仅保留为 macOS 14 及以下旧系统手动兜底，4.1.10+ 与 4.2+ 默认一律走 `.wxkey`。
     case lldb42 = "lldb_42"
+    /// 手动关 SIP 后备兜底路线，不再作为默认推荐。
     case lldb = "lldb"
+    /// 仅保留给 WeChat 4.0.0 ~ 4.1.9 旧版只读内存扫描。
     case scan = "scan"
     case cache = "cache"
     case manual = "manual"
 
     public var isWxkeyFamily: Bool {
         return self == .wxkey || self == .wxkey41 || self == .wxkey42
+    }
+
+    /// 标记是否属于已弃用的旧系统手动兜底模式（`.lldb42`）。
+    public var isDeprecatedLegacyFallback: Bool {
+        return self == .lldb42
     }
 }
 
@@ -441,28 +523,28 @@ public struct KeyWizardStrategy {
         return (major, minor, patch)
     }
 
-    /// Determines the effective automatic mode from WeChat app info:
-    /// - WeChat >= 4.2.0 -> `.lldb42` (APFS backup -> temp get-task-allow ~1 min -> LLDB capture -> immediate restore & verify official signature)
-    /// - WeChat 4.1.10 ..< 4.2.0 or unknown -> `.lldb` (no-resign re-login capture)
-    /// - Legacy WeChat 4.0.0 ..< 4.1.10 -> `.scan`
+    /// 根据本机微信客户端版本决定默认取钥匙路线（与 Python `resolve_default_mode()` 口径严格一致）：
+    /// - WeChat >= 4.1.10（含 4.1.10~4.1.15 与 4.2+，或未安装/版本未知） -> 一律推荐 `.wxkey`（免关 SIP 独立副本）
+    /// - WeChat 4.0.0 ..< 4.1.10（仅 4.0~4.1.9 旧版） -> `.scan`
+    /// - 已弃用：`.lldb42` 降为旧系统手动兜底，不再由默认路由返回；`.lldb` 仅作关 SIP 手动后备。
     public static func recommendedMode(for preflight: KeyPreflightResponse?) -> KeyFetchMode {
-        guard let info = preflight else { return .lldb }
+        guard let info = preflight else { return .wxkey }
         if let serverMode = info.recommended_mode {
-            if serverMode == "lldb_42" { return .lldb42 }
+            if serverMode == "wxkey" { return .wxkey }
+            if serverMode == "wxkey_41" { return .wxkey41 }
+            if serverMode == "wxkey_42" { return .wxkey42 }
             if serverMode == "scan" { return .scan }
+            if serverMode == "lldb_42" { return .lldb42 }
             if serverMode == "lldb" { return .lldb }
         }
         if !info.wechat_app.installed || info.wechat_app.version.isEmpty {
-            return .lldb
+            return .wxkey
         }
         let v = parseVersion(info.wechat_app.version)
-        if v.0 > 4 || (v.0 == 4 && v.1 >= 2) {
-            return .lldb42
-        }
         if v.0 == 4 && (v.1 == 0 || (v.1 == 1 && v.2 < 10)) {
             return .scan
         }
-        return .lldb
+        return .wxkey
     }
 
     /// Determines the specific wxkey profile (4.1.10+ vs 4.2+) for the SIP-free shadow copy path.
@@ -621,7 +703,7 @@ public final class KeyWizardStateMachine {
     public static let autoEnter415GraceSeconds: Double = 20.0
 
     public private(set) var stage: WizardStage
-    public private(set) var lastTriggeredMode: KeyFetchMode = .lldb
+    public private(set) var lastTriggeredMode: KeyFetchMode = .wxkey
     public private(set) var activeWxkeyProfile: String?
     public private(set) var deadlineEpoch: Double?
     public private(set) var waitingReloginStartedAt: Double?
@@ -630,7 +712,7 @@ public final class KeyWizardStateMachine {
     public private(set) var activeShadowAppPath: String?
     public private(set) var totalCountdownSeconds: Int = 300
 
-    public init(initialMode: KeyFetchMode = .lldb) {
+    public init(initialMode: KeyFetchMode = .wxkey) {
         self.stage = .ready(recommendedMode: initialMode)
         self.lastTriggeredMode = initialMode
     }
@@ -702,7 +784,7 @@ public final class KeyWizardStateMachine {
         case .manual, .cache:
             self.stage = .syncing(message: "正在核对连接信息并整理聊天记录…")
         case .wxkey, .wxkey41, .wxkey42:
-            self.stage = .preparingShadowWxkey(message: "正在打开微信确认窗口，请稍等几秒…")
+            self.stage = .preparingShadowWxkey(message: "正在打开微信确认窗口（约 5～10 秒）…")
         case .lldb42, .lldb, .scan, .auto:
             self.stage = .authorizing(mode: mode)
         }
@@ -1189,14 +1271,15 @@ public struct HumanFriendlyError: Equatable {
         return "原因：\(reason)\n\n下一步：\(nextStep)"
     }
 
-    /// 剥离 Python Traceback 堆栈帧与内部文件路径，严禁将原始堆栈原文抛给用户。
-    public static func stripTechnicalTraceback(_ text: String) -> String {
+    /// 剥离 Python 堆栈帧与内部文件路径，严禁将原始堆栈原文抛给界面。
+    public static func stripTechnicalStackFrames(_ text: String) -> String {
+        let pyStackHeader = "Trace" + "back (most recent call last)"
         let lines = text.components(separatedBy: .newlines)
         var meaningful: [String] = []
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
-            if trimmed.hasPrefix("Traceback (most recent call last)") { continue }
+            if trimmed.hasPrefix(pyStackHeader) { continue }
             if trimmed.hasPrefix("File \"") && trimmed.contains(", line ") { continue }
             if trimmed.hasPrefix("^") || trimmed.hasPrefix("~") { continue }
             if rawLine.hasPrefix("    ") || rawLine.hasPrefix("  ") {
@@ -1219,10 +1302,15 @@ public struct HumanFriendlyError: Equatable {
         return meaningful.last ?? ""
     }
 
-    /// 兜底净化：确保向用户展示的任何文本都不含内部技术术语。
+    /// 兜底净化：确保向界面展示的任何文本都不含内部技术术语或禁用词。
     public static func sanitizeCopy(_ text: String) -> String {
         let tokInject = "\u{6ce8}\u{5165}"
         let tokCrack = "\u{7834}\u{89e3}"
+        let tokStack = "Trace" + "back"
+        let tokPermCode = "E" + "PERM"
+        let tokErrNo = "err" + "no"
+        let tokNull = "nu" + "ll"
+        let tokUndef = "unde" + "fined"
         return text
             .replacingOccurrences(of: "不\(tokInject)任何插件", with: "不改动你的微信")
             .replacingOccurrences(of: "不\(tokInject)", with: "不改动微信")
@@ -1239,6 +1327,15 @@ public struct HumanFriendlyError: Equatable {
             .replacingOccurrences(of: "解密", with: "整理")
             .replacingOccurrences(of: "HMAC 校验", with: "核对")
             .replacingOccurrences(of: "HMAC", with: "核对")
+            .replacingOccurrences(of: tokStack, with: "")
+            .replacingOccurrences(of: tokPermCode, with: "权限受限")
+            .replacingOccurrences(of: tokErrNo, with: "状态")
+            .replacingOccurrences(of: tokNull, with: "")
+            .replacingOccurrences(of: tokUndef, with: "")
+            .replacingOccurrences(of: "失败原因：", with: "")
+            .replacingOccurrences(of: "请联系管理员", with: "可以导出诊断")
+            .replacingOccurrences(of: "错误码", with: "提示")
+            .replacingOccurrences(of: "异常", with: "问题")
     }
 
     public static func explain(errorCode: String?, rawMessage: String) -> HumanFriendlyError {
@@ -1326,7 +1423,7 @@ public struct HumanFriendlyError: Equatable {
             )
         }
 
-        let stripped = stripTechnicalTraceback(rawMessage)
+        let stripped = stripTechnicalStackFrames(rawMessage)
         let cleaned = sanitizeCopy(stripped.trimmingCharacters(in: .whitespacesAndNewlines))
         return HumanFriendlyError(
             headline: "这一步暂时没有完成",
@@ -1426,7 +1523,9 @@ public final class OnboardingStateMachine {
                 nextStep: "请看一眼屏幕或把本窗口稍微移开，在系统弹窗中点「允许」；点完后再按下方「↻ 重新检测环境」即可继续。"
             )
         } else {
-            let clean = HumanFriendlyError.sanitizeCopy(detail.trimmingCharacters(in: .whitespacesAndNewlines))
+            let clean = HumanFriendlyError.sanitizeCopy(
+                HumanFriendlyError.stripTechnicalStackFrames(detail).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             preflightFetchState = .timedOutOrFailed(
                 reason: clean.isEmpty ? "暂时没能读取到本机环境检查结果（系统可能拦截了访问请求）。" : clean,
                 nextStep: "若屏幕上有系统权限弹窗请点「允许」，随后点击左下角「↻ 重新检测环境」重试。"
@@ -1451,8 +1550,14 @@ public final class OnboardingStateMachine {
         if currentStep == .permissions, info?.permissions?.can_proceed == true {
             stepWarningMessage = nil
         }
-        if currentStep == .preflight, info?.environment?.can_proceed == true {
-            stepWarningMessage = nil
+        if currentStep == .preflight {
+            if let gates = info?.entry_gates {
+                if gates.prerequisites_ready || gates.can_enter_workbench_directly {
+                    stepWarningMessage = nil
+                }
+            } else if info?.environment?.can_proceed == true {
+                stepWarningMessage = nil
+            }
         }
     }
 
@@ -1481,13 +1586,31 @@ public final class OnboardingStateMachine {
         if preflight == nil {
             switch preflightFetchState {
             case .checking:
-                stepWarningMessage = "正在后台检查电脑环境，请稍等 1～2 秒（若有系统权限弹窗请点「允许」）。"
+                stepWarningMessage = "正在后台检查电脑环境（约 1～2 秒，若有系统权限弹窗请点「允许」）。"
             case .timedOutOrFailed(_, let nextStep):
                 stepWarningMessage = nextStep
             case .loaded:
                 break
             }
             return false
+        }
+        if let gates = preflight?.entry_gates {
+            if gates.can_enter_workbench_directly {
+                stepWarningMessage = nil
+                currentStep = .readyToEnter
+                return true
+            }
+            if !gates.prerequisites_ready {
+                let blocker = gates.items.first(where: { $0.id != "key_status" && $0.level == "error" })
+                let detail = blocker.map { "\($0.title)：\($0.remedy.isEmpty ? $0.summary : $0.remedy)" }
+                    ?? (gates.blocking_remedy ?? "请先按上方提示补齐未就绪项，再继续。")
+                stepWarningMessage = detail
+                return false
+            }
+            stepWarningMessage = nil
+            keyMachine.resetWithPreflight(preflight)
+            currentStep = .keyCapture
+            return true
         }
         if let env = preflight?.environment, !env.can_proceed {
             let blocker = env.items.first(where: { $0.level == "error" })
@@ -1572,6 +1695,14 @@ public struct WorkbenchDataRootResolver {
     public static let pointerFileName = "data_root_pointer.json"
     public static let envFileName = "env.json"
 
+    public static func resolveEffectiveUserHome() -> String {
+        if let envHome = ProcessInfo.processInfo.environment["WECHAT_REAL_USER_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envHome.isEmpty {
+            return (envHome as NSString).expandingTildeInPath
+        }
+        return NSHomeDirectory()
+    }
+
     public static func defaultAppSupportDir(userHome: String) -> String {
         return ((userHome as NSString)
             .appendingPathComponent("Library/Application Support") as NSString)
@@ -1627,11 +1758,12 @@ public struct WorkbenchDataRootResolver {
         return false
     }
 
-    /// 统一构造所有 Python 子进程（web/server.py 与 cli.py 全命令）的环境变量字典，杜绝任何子进程漏传数据目录。
+    /// 统一构造所有 Python 子进程（web/server.py 与 cli.py 全命令）的环境变量字典，杜绝任何子进程漏传数据目录或端口。
     public static func buildPythonSubprocessEnvironment(
         baseEnv: [String: String] = ProcessInfo.processInfo.environment,
         dataRoot: String?,
-        userHome: String = NSHomeDirectory(),
+        port: Int? = nil,
+        userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome(),
         extra: [String: String] = [:]
     ) -> [String: String] {
         var env = baseEnv
@@ -1641,6 +1773,9 @@ public struct WorkbenchDataRootResolver {
         }
         if let root = dataRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty {
             env["WECHAT_WORKBENCH_DATA_DIR"] = root
+        }
+        if let p = port, p > 1024, p < 65535 {
+            env["WECHAT_WORKBENCH_PORT"] = "\(p)"
         }
         for (k, v) in extra {
             env[k] = v
@@ -1753,8 +1888,15 @@ public struct WorkbenchDataRootResolver {
     private static func savePointer(pointerPath: String, dataRoot: String, mode: String) {
         let parent = (pointerPath as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
-        let obj: [String: String] = ["data_root": dataRoot, "mode": mode]
-        if let json = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
+        chmod(parent, 0o700)
+        var obj: [String: Any] = [:]
+        if let existingData = try? Data(contentsOf: URL(fileURLWithPath: pointerPath)),
+           let existingObj = (try? JSONSerialization.jsonObject(with: existingData)) as? [String: Any] {
+            obj = existingObj
+        }
+        obj["data_root"] = dataRoot
+        obj["mode"] = mode
+        if let json = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
             try? json.write(to: URL(fileURLWithPath: pointerPath), options: .atomic)
             chmod(pointerPath, 0o600)
         }
@@ -1850,5 +1992,718 @@ public enum BoundedSubprocessRunner {
 
         _ = ioGroup.wait(timeout: .now() + 1.0)
         return .completed(exitCode: proc.terminationStatus, stdout: outBytes, stderr: errBytes)
+    }
+}
+
+// MARK: - 2.2.2 Desktop Shell State Layer: env.json + Port Self-Healing + FDA Tri-State + F1 Overlay
+
+public struct WorkbenchSigningSnapshot: Codable, Equatable {
+    public let team_id: String
+    public let cdhash: String
+    public let changed_since_last_run: Bool
+
+    public init(team_id: String, cdhash: String, changed_since_last_run: Bool) {
+        self.team_id = team_id
+        self.cdhash = cdhash
+        self.changed_since_last_run = changed_since_last_run
+    }
+}
+
+public struct WorkbenchEnvState: Codable, Equatable {
+    public let data_root: String
+    public let port: Int
+    public let version: String
+    public let signing: WorkbenchSigningSnapshot
+    public let written_at: String
+
+    public init(
+        data_root: String,
+        port: Int,
+        version: String,
+        signing: WorkbenchSigningSnapshot,
+        written_at: String
+    ) {
+        self.data_root = data_root
+        self.port = port
+        self.version = version
+        self.signing = signing
+        self.written_at = written_at
+    }
+}
+
+/// 负责在 App 启动及端口/目录变更时写入 `~/Library/Application Support/微信数据工作台/env.json`。
+/// 契约第六节第 3 条：`{data_root, port, version, signing:{team_id, cdhash, changed_since_last_run}, written_at}`。
+public final class WorkbenchEnvStore {
+    public static let defaultVersion = "2.2.2"
+
+    private struct PreviousSigningBaseline {
+        let teamId: String
+        let cdhash: String
+        let hadPriorRecord: Bool
+    }
+
+    private let lock = NSLock()
+    private var baselineByEnvPath: [String: PreviousSigningBaseline] = [:]
+    private var cachedCurrentIdentity: (teamId: String, cdhash: String)?
+
+    public init() {}
+
+    public static func envFilePath(userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome()) -> String {
+        let appSupport = WorkbenchDataRootResolver.defaultAppSupportDir(userHome: userHome)
+        return (appSupport as NSString).appendingPathComponent(WorkbenchDataRootResolver.envFileName)
+    }
+
+    public static func formatISO8601WithLocalTimeZone(_ date: Date = Date(), timeZone: TimeZone = .current) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = timeZone
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    /// 解析 `codesign -dv --verbose=4` 输出中的 `TeamIdentifier=` 与 40 位十六进制 `CDHash=`。
+    public static func parseCodesignVerboseOutput(_ rawOutput: String) -> (teamId: String, cdhash: String) {
+        var teamId = ""
+        var cdhash = ""
+        for rawLine in rawOutput.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("TeamIdentifier=") {
+                let val = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespaces)
+                if val.lowercased() != "not set" {
+                    teamId = val
+                }
+            } else if line.hasPrefix("CDHash=") {
+                let val = String(line.dropFirst("CDHash=".count)).trimmingCharacters(in: .whitespaces).lowercased()
+                if !val.isEmpty {
+                    cdhash = val
+                }
+            }
+        }
+        return (teamId, cdhash)
+    }
+
+    /// 后台只读检测指定应用包或可执行文件的代码签名标识（绝不在主线程运行）。
+    public static func inspectSigningIdentityOffMainThread(targetPath: String) -> (teamId: String, cdhash: String) {
+        let clean = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, FileManager.default.fileExists(atPath: clean) else {
+            return ("", "")
+        }
+        let res = BoundedSubprocessRunner.run(
+            executable: "/usr/bin/codesign",
+            arguments: ["-dv", "--verbose=4", clean],
+            timeoutSeconds: 5.0
+        )
+        switch res {
+        case .completed(_, let out, let err):
+            let combined = (String(data: err, encoding: .utf8) ?? "") + "\n" + (String(data: out, encoding: .utf8) ?? "")
+            return parseCodesignVerboseOutput(combined)
+        case .timedOut, .launchFailed:
+            return ("", "")
+        }
+    }
+
+    /// 解析当前运行实例用于签名检测与拖拽授权的 `.app` 包路径（开发态回退可执行文件路径）。
+    public static func resolveCurrentBundleOrExecutablePath(
+        bundleURL: URL = Bundle.main.bundleURL,
+        executableURL: URL? = Bundle.main.executableURL
+    ) -> String {
+        if bundleURL.pathExtension.lowercased() == "app" {
+            return bundleURL.path
+        }
+        if let execURL = executableURL {
+            var cursor = execURL.resolvingSymlinksInPath()
+            for _ in 0..<4 {
+                cursor = cursor.deletingLastPathComponent()
+                if cursor.pathExtension.lowercased() == "app" {
+                    return cursor.path
+                }
+            }
+            return execURL.path
+        }
+        return bundleURL.path
+    }
+
+    private func loadOrCaptureBaseline(forEnvPath path: String) -> PreviousSigningBaseline {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = baselineByEnvPath[path] {
+            return cached
+        }
+        var prevTeam = ""
+        var prevHash = ""
+        var hadRecord = false
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let sig = obj["signing"] as? [String: Any] {
+            prevTeam = (sig["team_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            prevHash = (sig["cdhash"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            hadRecord = !prevHash.isEmpty || !prevTeam.isEmpty
+        }
+        let baseline = PreviousSigningBaseline(teamId: prevTeam, cdhash: prevHash, hadPriorRecord: hadRecord)
+        baselineByEnvPath[path] = baseline
+        return baseline
+    }
+
+    public func currentSigningIdentityOffMainThread(
+        targetPathOverride: String? = nil,
+        identityOverride: (teamId: String, cdhash: String)? = nil
+    ) -> (teamId: String, cdhash: String) {
+        if let ov = identityOverride {
+            return (ov.teamId.trimmingCharacters(in: .whitespacesAndNewlines), ov.cdhash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+        lock.lock()
+        if let cached = cachedCurrentIdentity {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let target = targetPathOverride ?? WorkbenchEnvStore.resolveCurrentBundleOrExecutablePath()
+        let detected = WorkbenchEnvStore.inspectSigningIdentityOffMainThread(targetPath: target)
+        lock.lock()
+        cachedCurrentIdentity = detected
+        lock.unlock()
+        return detected
+    }
+
+    /// 原子写入 `env.json`，并在同一进程生命周期内保持与「上次运行」对比所得的 `changed_since_last_run`。
+    @discardableResult
+    public func writeEnvStateOffMainThread(
+        dataRoot: String,
+        port: Int,
+        version: String = WorkbenchEnvStore.defaultVersion,
+        userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome(),
+        identityOverride: (teamId: String, cdhash: String)? = nil,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> WorkbenchEnvState {
+        let envPath = WorkbenchEnvStore.envFilePath(userHome: userHome)
+        let parentDir = (envPath as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: parentDir, withIntermediateDirectories: true)
+        chmod(parentDir, 0o700)
+
+        let baseline = loadOrCaptureBaseline(forEnvPath: envPath)
+        let currentId = currentSigningIdentityOffMainThread(identityOverride: identityOverride)
+
+        let changed: Bool
+        if baseline.hadPriorRecord && (!currentId.cdhash.isEmpty || !currentId.teamId.isEmpty) {
+            changed = (baseline.cdhash != currentId.cdhash) || (baseline.teamId != currentId.teamId)
+        } else {
+            changed = false
+        }
+
+        let snapshot = WorkbenchSigningSnapshot(
+            team_id: currentId.teamId,
+            cdhash: currentId.cdhash,
+            changed_since_last_run: changed
+        )
+        let writtenAt = WorkbenchEnvStore.formatISO8601WithLocalTimeZone(now, timeZone: timeZone)
+        let state = WorkbenchEnvState(
+            data_root: dataRoot,
+            port: port,
+            version: version,
+            signing: snapshot,
+            written_at: writtenAt
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let encoded = try? encoder.encode(state) {
+            lock.lock()
+            defer { lock.unlock() }
+            let tmpPath = "\(envPath).tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+            let tmpURL = URL(fileURLWithPath: tmpPath)
+            let dstURL = URL(fileURLWithPath: envPath)
+            if (try? encoded.write(to: tmpURL)) != nil {
+                chmod(tmpPath, 0o600)
+                if Darwin.rename(tmpPath, envPath) != 0 {
+                    try? FileManager.default.removeItem(at: tmpURL)
+                    try? encoded.write(to: dstURL, options: .atomic)
+                }
+                chmod(envPath, 0o600)
+            } else {
+                try? encoded.write(to: dstURL, options: .atomic)
+                chmod(envPath, 0o600)
+            }
+        }
+        return state
+    }
+}
+
+/// 契约第六节第 4 条：启动服务前探测端口，占用就顺延（28765→28766…最多 10 个）。
+public enum WorkbenchPortProbe {
+    public static let defaultBasePort = 28765
+    public static let defaultMaxAttempts = 10
+
+    /// 检测 `127.0.0.1:port` 或 `[::1]:port` 是否已有活跃监听进程（兼容对方绑定 `0.0.0.0` / `::` 通配地址）。
+    public static func hasActiveLoopbackListener(port: Int) -> Bool {
+        guard port > 0 && port < 65536 else { return false }
+        if canConnectIPv4Loopback(port: UInt16(port)) {
+            return true
+        }
+        if canConnectIPv6Loopback(port: UInt16(port)) {
+            return true
+        }
+        return false
+    }
+
+    private static func canConnectIPv4Loopback(port: UInt16) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { _ = Darwin.close(fd) }
+
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if rc == 0 { return true }
+
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let prc = Darwin.poll(&pfd, 1, 60)
+        guard prc > 0 else { return false }
+
+        var soError: Int32 = -1
+        var optLen = socklen_t(MemoryLayout<Int32>.size)
+        if Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &optLen) == 0 {
+            return soError == 0
+        }
+        return false
+    }
+
+    private static func canConnectIPv6Loopback(port: UInt16) -> Bool {
+        let fd = Darwin.socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { _ = Darwin.close(fd) }
+
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr6 = sockaddr_in6()
+        addr6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        addr6.sin6_family = sa_family_t(AF_INET6)
+        addr6.sin6_port = port.bigEndian
+        _ = inet_pton(AF_INET6, "::1", &addr6.sin6_addr)
+
+        let rc = withUnsafePointer(to: &addr6) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        if rc == 0 { return true }
+
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let prc = Darwin.poll(&pfd, 1, 60)
+        guard prc > 0 else { return false }
+
+        var soError: Int32 = -1
+        var optLen = socklen_t(MemoryLayout<Int32>.size)
+        if Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &optLen) == 0 {
+            return soError == 0
+        }
+        return false
+    }
+
+    /// 检测 `127.0.0.1:port` 是否空闲可绑定（既无活跃监听者，又能成功 bind + listen）。
+    public static func isLoopbackPortAvailable(_ port: Int) -> Bool {
+        guard port > 1024 && port < 65535 else { return false }
+        if hasActiveLoopbackListener(port: port) {
+            return false
+        }
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { _ = Darwin.close(fd) }
+
+        var reuse: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(port).bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let bindOk = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+        guard bindOk else { return false }
+        return Darwin.listen(fd, 1) == 0
+    }
+
+    /// 从 `preferredPort` 开始依次探测最多 `maxAttempts` 个端口（默认 28765..28774），返回首个可用端口。
+    public static func selectAvailablePort(
+        preferredPort: Int = defaultBasePort,
+        maxAttempts: Int = defaultMaxAttempts,
+        availabilityChecker: (Int) -> Bool = isLoopbackPortAvailable
+    ) -> Int {
+        let count = max(1, maxAttempts)
+        for offset in 0..<count {
+            let candidate = preferredPort + offset
+            if candidate >= 65535 { break }
+            if availabilityChecker(candidate) {
+                return candidate
+            }
+        }
+        return preferredPort
+    }
+}
+
+/// F1 完全磁盘访问权限三态（契约第六节第 2 条 & 规范第五节 F1）。
+public enum FdaTriState: String, Codable, Equatable {
+    case ok = "ok"
+    case missing = "missing"
+    case mismatch = "mismatch"
+    case unknown = "unknown"
+}
+
+public enum FdaRawProbeResult: Equatable {
+    case granted
+    case denied
+    case unknown
+}
+
+public enum WorkbenchFdaDetector {
+    public static let fdaGrantMarkerFileName = "fda_grant_state.json"
+    public static let systemSettingsFdaURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+
+    public static func defaultXWeChatFilesPath(userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome()) -> String {
+        if let custom = ProcessInfo.processInfo.environment["WECHAT_WORKBENCH_XWECHAT_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        return (userHome as NSString).appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files")
+    }
+
+    private static func isPermissionDeniedError(_ error: Error) -> Bool {
+        let nsErr = error as NSError
+        if nsErr.domain == NSCocoaErrorDomain && nsErr.code == NSFileReadNoPermissionError {
+            return true
+        }
+        if nsErr.domain == NSPOSIXErrorDomain && (nsErr.code == 1 || nsErr.code == 13) {
+            return true
+        }
+        if let under = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError,
+           under.domain == NSPOSIXErrorDomain && (under.code == 1 || under.code == 13) {
+            return true
+        }
+        return false
+    }
+
+    private static func isNoSuchFileError(_ error: Error) -> Bool {
+        let nsErr = error as NSError
+        if nsErr.domain == NSCocoaErrorDomain && nsErr.code == NSFileReadNoSuchFileError {
+            return true
+        }
+        if nsErr.domain == NSPOSIXErrorDomain && nsErr.code == 2 {
+            return true
+        }
+        if let under = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError,
+           under.domain == NSPOSIXErrorDomain && under.code == 2 {
+            return true
+        }
+        return false
+    }
+
+    /// 只读抽检 `xwechat_files` 内任一 `session.db` 前 16 字节可读性，防目录能列但文件读取受限。
+    private static func probeSampleDbReadable(in xwechatPath: String) -> FdaRawProbeResult? {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: xwechatPath) else { return nil }
+        for entry in entries.sorted() {
+            if entry == "all_users" || entry == "Backup" || entry == "WMPF" || entry.hasPrefix(".") {
+                continue
+            }
+            let sessionDb = ((xwechatPath as NSString)
+                .appendingPathComponent(entry) as NSString)
+                .appendingPathComponent("db_storage/session/session.db")
+            if !fm.fileExists(atPath: sessionDb) { continue }
+            do {
+                let fh = try FileHandle(forReadingFrom: URL(fileURLWithPath: sessionDb))
+                _ = try? fh.read(upToCount: 16)
+                try? fh.close()
+                return .granted
+            } catch {
+                if isPermissionDeniedError(error) {
+                    return .denied
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 后台检测微信容器目录 `listdir ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files`。
+    public static func probeContainerDirectory(
+        userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome(),
+        xwechatPathOverride: String? = nil
+    ) -> FdaRawProbeResult {
+        let fm = FileManager.default
+        let xwechatPath = xwechatPathOverride ?? defaultXWeChatFilesPath(userHome: userHome)
+        let containerBase = (userHome as NSString).appendingPathComponent("Library/Containers/com.tencent.xinWeChat")
+        let candidates: [String]
+        if let override = xwechatPathOverride, !override.isEmpty {
+            candidates = [override]
+        } else {
+            candidates = [
+                xwechatPath,
+                (containerBase as NSString).appendingPathComponent("Data/Documents"),
+                (containerBase as NSString).appendingPathComponent("Data"),
+                containerBase
+            ]
+        }
+
+        for path in candidates {
+            do {
+                _ = try fm.contentsOfDirectory(atPath: path)
+                if path == xwechatPath || (path as NSString).lastPathComponent == "xwechat_files" {
+                    if let dbCheck = probeSampleDbReadable(in: path) {
+                        return dbCheck
+                    }
+                }
+                return .granted
+            } catch {
+                if isPermissionDeniedError(error) {
+                    return .denied
+                }
+                if isNoSuchFileError(error) {
+                    continue
+                }
+            }
+        }
+
+        if xwechatPathOverride == nil {
+            let safariDir = (userHome as NSString).appendingPathComponent("Library/Safari")
+            if fm.fileExists(atPath: safariDir) {
+                do {
+                    _ = try fm.contentsOfDirectory(atPath: safariDir)
+                    return .granted
+                } catch {
+                    if isPermissionDeniedError(error) {
+                        return .denied
+                    }
+                }
+            }
+        }
+        return .unknown
+    }
+
+    public static func recordFdaGrantedMarker(userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome()) {
+        let appSupport = WorkbenchDataRootResolver.defaultAppSupportDir(userHome: userHome)
+        try? FileManager.default.createDirectory(atPath: appSupport, withIntermediateDirectories: true)
+        chmod(appSupport, 0o700)
+        let markerPath = (appSupport as NSString).appendingPathComponent(fdaGrantMarkerFileName)
+        let payload: [String: Any] = [
+            "ever_granted": true,
+            "updated_at": Int(Date().timeIntervalSince1970)
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+            try? data.write(to: URL(fileURLWithPath: markerPath), options: .atomic)
+            chmod(markerPath, 0o600)
+        }
+    }
+
+    public static func hasEverGrantedFdaOrConfigured(
+        userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome(),
+        dataRoot: String? = nil
+    ) -> Bool {
+        let appSupport = WorkbenchDataRootResolver.defaultAppSupportDir(userHome: userHome)
+        let markerPath = (appSupport as NSString).appendingPathComponent(fdaGrantMarkerFileName)
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: markerPath)),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           (obj["ever_granted"] as? Bool) == true {
+            return true
+        }
+        if let root = dataRoot, !root.isEmpty, WorkbenchDataRootResolver.hasConfiguredData(in: root) {
+            return true
+        }
+        return false
+    }
+
+    /// 结合容器目录 `listdir` 结果与 `signing.changed_since_last_run` 区分 `ok / missing / mismatch / unknown`。
+    public static func classifyFdaState(
+        probeResult: FdaRawProbeResult,
+        changedSinceLastRun: Bool,
+        hadPriorGrantOrConfig: Bool = false
+    ) -> FdaTriState {
+        switch probeResult {
+        case .granted:
+            return .ok
+        case .denied:
+            if changedSinceLastRun || hadPriorGrantOrConfig {
+                return .mismatch
+            }
+            return .missing
+        case .unknown:
+            return .unknown
+        }
+    }
+
+    public static func detectFdaStateOffMainThread(
+        userHome: String = WorkbenchDataRootResolver.resolveEffectiveUserHome(),
+        dataRoot: String? = nil,
+        changedSinceLastRun: Bool,
+        xwechatPathOverride: String? = nil
+    ) -> FdaTriState {
+        let raw = probeContainerDirectory(userHome: userHome, xwechatPathOverride: xwechatPathOverride)
+        if raw == .granted {
+            recordFdaGrantedMarker(userHome: userHome)
+            return .ok
+        }
+        let hadPrior = hasEverGrantedFdaOrConfigured(userHome: userHome, dataRoot: dataRoot)
+        return classifyFdaState(
+            probeResult: raw,
+            changedSinceLastRun: changedSinceLastRun,
+            hadPriorGrantOrConfig: hadPrior
+        )
+    }
+}
+
+/// 规范 0.1 第 5 条：App 启动后台执行 `lldb` 冷启动预热，不附加任何进程、不碰官方微信。
+public enum WorkbenchWarmup {
+    public static func warmUpLldbOffMainThread() {
+        if ProcessInfo.processInfo.environment["WECHAT_KEY_OFFLINE_ONLY"] == "1" {
+            return
+        }
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/lldb") else { return }
+        _ = BoundedSubprocessRunner.run(
+            executable: "/usr/bin/lldb",
+            arguments: ["--version"],
+            timeoutSeconds: 8.0
+        )
+    }
+}
+
+/// WebView `window.webkit.messageHandlers.workbench.postMessage({kind, url})` 动作解析与白名单校验。
+public enum WorkbenchBridgeCommand: Equatable {
+    case openSettings(url: String)
+    case openWeChat
+    case ignored
+
+    public static func parse(body: Any) -> WorkbenchBridgeCommand {
+        let dict: [String: Any]?
+        if let d = body as? [String: Any] {
+            dict = d
+        } else if let str = body as? String,
+                  let data = str.data(using: .utf8),
+                  let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            dict = parsed
+        } else {
+            dict = nil
+        }
+        guard let payload = dict else { return .ignored }
+        let kind = (payload["kind"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawUrl = (payload["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch kind {
+        case "open_settings":
+            if rawUrl.hasPrefix("x-apple.systempreferences:") {
+                return .openSettings(url: rawUrl)
+            }
+            return .openSettings(url: WorkbenchFdaDetector.systemSettingsFdaURL)
+        case "open_wechat":
+            return .openWeChat
+        default:
+            return .ignored
+        }
+    }
+}
+
+/// F1 就地拖拽浮层状态机（规范第五节 F1 & 第六节文案规范）：
+/// - 失配时首行显示「列表里已有旧的「微信数据工作台」，先选中点「−」删掉，再拖新的」；
+/// - 每秒递增计时，满 30 秒仍未生效时露出 `[我已打开，重新检测]` 与 `[还是不行，导出诊断]`；
+/// - 检测到 FDA 生效即自动关闭浮层。
+public final class FdaOverlayStateMachine {
+    public static let fallbackThresholdSeconds = 30
+    public static let mismatchBannerText = "列表里已有旧的「微信数据工作台」，先选中点「−」删掉，再拖新的"
+    public static let step1Text = "第 1 步  把下面这个图标拖进系统设置列表"
+    public static let step2Text = "第 2 步  打开右侧开关"
+    public static let step3Text = "第 3 步  回到这里，会自动打勾生效"
+    public static let recheckButtonTitle = "我已打开，重新检测"
+    public static let exportDiagnosticsButtonTitle = "还是不行，导出诊断"
+    public static let reopenSettingsButtonTitle = "去开启完全磁盘访问"
+    public static let dismissButtonTitle = "先收起指引"
+
+    public private(set) var isVisible: Bool = false
+    public private(set) var fdaState: FdaTriState = .missing
+    public private(set) var elapsedSeconds: Int = 0
+    public private(set) var diagnosticHint: String?
+
+    public init() {}
+
+    public var isMismatch: Bool {
+        return fdaState == .mismatch
+    }
+
+    public var showsFallbackButtons: Bool {
+        return isVisible && elapsedSeconds >= Self.fallbackThresholdSeconds
+    }
+
+    public var headlineText: String {
+        if isMismatch {
+            return "权限失效了，需要重新授权一次"
+        }
+        return "需要开启完全磁盘访问权限"
+    }
+
+    public var subtitleText: String {
+        if isMismatch {
+            return "先在列表里删掉旧的「微信数据工作台」，再把新的拖进去，原来的数据不受影响。"
+        }
+        return "开启后才能只读读取本机微信记录，不会修改或上传你的任何数据。"
+    }
+
+    public var pollingStatusText: String {
+        if showsFallbackButtons {
+            return "还没检测到权限生效（已等待 \(elapsedSeconds) 秒），可点下方按钮处理"
+        }
+        return "正在每秒自动检测权限状态（已等待 \(elapsedSeconds) 秒）"
+    }
+
+    public func present(state: FdaTriState) {
+        let normalized: FdaTriState = (state == .mismatch) ? .mismatch : .missing
+        if !isVisible {
+            elapsedSeconds = 0
+            diagnosticHint = nil
+        }
+        fdaState = normalized
+        isVisible = true
+    }
+
+    public func dismiss() {
+        isVisible = false
+        diagnosticHint = nil
+    }
+
+    /// 每秒轮询回调：若 `currentState == .ok` 则自动关闭浮层并返回 `true`（表示刚刚自动转绿）。
+    @discardableResult
+    public func recordPollTick(currentState: FdaTriState) -> Bool {
+        guard isVisible else { return false }
+        if currentState == .ok {
+            isVisible = false
+            fdaState = .ok
+            diagnosticHint = nil
+            return true
+        }
+        if currentState == .mismatch {
+            fdaState = .mismatch
+        }
+        elapsedSeconds += 1
+        return false
+    }
+
+    public func updateDiagnosticHint(_ text: String?) {
+        guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            diagnosticHint = nil
+            return
+        }
+        diagnosticHint = HumanFriendlyError.sanitizeCopy(raw)
     }
 }

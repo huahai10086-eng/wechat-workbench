@@ -24,11 +24,11 @@ function buildMockFetch() {
       key_warning: '',
     },
     {
-      wxid: 'wxid_alt_sub',
-      base_wxid: 'wxid_alt',
+      wxid: 'wxid_demo_alt_sub',
+      base_wxid: 'wxid_demo_alt',
       label: '账号2',
-      nickname: '商务小号',
-      display_name: '商务小号',
+      nickname: '演示小号',
+      display_name: '演示小号',
       avatar_url: '',
       last_sync_at: '2026-12-04 09:15:00',
       is_current: false,
@@ -42,7 +42,7 @@ function buildMockFetch() {
   ];
 
   const sessionsFor = (wxid: string) =>
-    wxid === 'wxid_alt_sub'
+    wxid === 'wxid_demo_alt_sub'
       ? [
           {
             username: 'wxid_sub1',
@@ -615,11 +615,11 @@ describe('微信数据工作台前端核心交互测试', () => {
 
     const menu = await screen.findByTestId('account-switcher-menu');
     expect(within(menu).getByText('林晓')).toBeInTheDocument();
-    expect(within(menu).getByText('商务小号')).toBeInTheDocument();
+    expect(within(menu).getByText('演示小号')).toBeInTheDocument();
     expect(within(menu).getAllByText('已保存').length).toBeGreaterThanOrEqual(2);
 
-    // 2. 点击切换到第二个账号「商务小号」，会话列表与聊天正文即时刷新为小号独立数据
-    await user.click(within(menu).getByTestId('account-option-wxid_alt_sub'));
+    // 2. 点击切换到第二个账号「演示小号」，会话列表与聊天正文即时刷新为小号独立数据
+    await user.click(within(menu).getByTestId('account-option-wxid_demo_alt_sub'));
     await waitFor(() => {
       expect(within(sidebar).getByText('小号合作方孙经理')).toBeInTheDocument();
       expect(within(sidebar).queryByText('周明')).not.toBeInTheDocument();
@@ -642,10 +642,10 @@ describe('微信数据工作台前端核心交互测试', () => {
     await user.click(within(menu3).getByTestId('account-switcher-manage-btn'));
 
     const managerModal = await screen.findByTestId('account-manager-modal');
-    expect(within(managerModal).getByTestId('key-status-wxid_alt_sub').textContent).toContain(
+    expect(within(managerModal).getByTestId('key-status-wxid_demo_alt_sub').textContent).toContain(
       '已保存',
     );
-    await user.click(within(managerModal).getByTestId('delete-account-wxid_alt_sub'));
+    await user.click(within(managerModal).getByTestId('delete-account-wxid_demo_alt_sub'));
 
     const confirmDialog = await screen.findByTestId('delete-account-confirm-dialog');
     expect(confirmDialog.textContent).toContain('绝不触碰或修改电脑微信客户端内的原始聊天数据');

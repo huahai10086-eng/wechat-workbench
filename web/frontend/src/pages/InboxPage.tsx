@@ -38,6 +38,7 @@ export const InboxPage: React.FC = () => {
     setCurrentView,
     refreshStatus,
     showToast,
+    showError,
   } = useWorkbench();
 
   const listPanelRef = useRef<ImperativePanelHandle | null>(null);
@@ -112,7 +113,7 @@ export const InboxPage: React.FC = () => {
       await refreshStatus();
       showToast('已完成本群近况梳理并归档');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '群总结生成失败');
+      showError(err, '群总结生成失败');
     } finally {
       setSummarizing(false);
     }
@@ -141,7 +142,7 @@ export const InboxPage: React.FC = () => {
         showToast('已为重要沉默联系人生成破冰建议并写入信箱');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '扫描失败');
+      showError(err, '扫描失败');
     } finally {
       setSilentLoading(false);
     }

@@ -9,6 +9,7 @@ final class OnboardingViewController: NSObject {
     // Callbacks wired by AppDelegate
     var onRequestRecheck: (() -> Void)?
     var onOpenSystemSettings: ((String) -> Void)?
+    var onOpenWeChatApp: (() -> Void)?
     var onInstallCommandLineTools: (() -> Void)?
     var onEnableDevToolsSecurity: (() -> Void)?
     var onStartKeyCapture: ((KeyFetchMode, String, String?) -> Void)?
@@ -280,7 +281,9 @@ final class OnboardingViewController: NSObject {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
-        let items = stateMachine.preflight?.environment?.items ?? fallbackEnvironmentItems()
+        let items = stateMachine.preflight?.entry_gates?.items
+            ?? stateMachine.preflight?.environment?.items
+            ?? fallbackEnvironmentItems()
         let doc = FlippedView()
         let contentW = W - 18
         var cursorY: CGFloat = 4
@@ -437,8 +440,9 @@ final class OnboardingViewController: NSObject {
         secondaryButtonTitle: String? = nil,
         secondarySelector: Selector? = nil
     ) -> NSView {
-        let hasUrl = !(item.settings_url ?? "").isEmpty || item.id == "developer_tools"
-        let showActionBtn = hasUrl && (alwaysShowActionButton || item.level != "ok")
+        let hasActionId = !(item.action_id ?? "").isEmpty
+        let hasUrl = hasActionId || !(item.settings_url ?? "").isEmpty || item.id == "developer_tools"
+        let showActionBtn = hasUrl && (alwaysShowActionButton || item.level != "ok" || hasActionId)
         let btnAreaWidth: CGFloat = showActionBtn ? (secondaryButtonTitle != nil ? 300 : 196) : 0
         let textW = width - 48 - btnAreaWidth
 
@@ -877,7 +881,7 @@ final class OnboardingViewController: NSObject {
             card.layer?.backgroundColor = NSColor(calibratedRed: 0.94, green: 0.975, blue: 1.0, alpha: 1.0).cgColor
             card.layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.45).cgColor
             head.textColor = NSColor(calibratedRed: 0.08, green: 0.35, blue: 0.72, alpha: 1.0)
-            head.stringValue = "正在打开微信确认窗口，请稍等几秒…"
+            head.stringValue = "正在打开微信确认窗口（约 5～10 秒）…"
             body.stringValue =
                 "\(HumanFriendlyError.sanitizeCopy(msg))\n\n" +
                 "• 只读取你自己电脑上的聊天记录，不会修改、上传或删除任何数据。"
@@ -921,7 +925,7 @@ final class OnboardingViewController: NSObject {
             card.layer?.backgroundColor = NSColor(calibratedRed: 0.94, green: 0.975, blue: 1.0, alpha: 1.0).cgColor
             card.layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.45).cgColor
             head.stringValue = "正在连接你的电脑微信…"
-            body.stringValue = "请稍等几秒钟，完成后会自动进入下一步…"
+            body.stringValue = "预计 5～15 秒完成，连接成功后会自动进入下一步。"
 
         case .syncing(let msg):
             spinner.startAnimation(nil)
@@ -1132,7 +1136,18 @@ final class OnboardingViewController: NSObject {
             footerSecondaryBtn.isEnabled = !busy
             footerSecondaryBtn.title = "↻ 重新检测"
             footerPrimaryBtn.isEnabled = !busy
-            footerPrimaryBtn.title = "下一步：开启权限 →"
+            if let gates = stateMachine.preflight?.entry_gates {
+                if gates.can_enter_workbench_directly {
+                    footerPrimaryBtn.title = "✨ 已连接 ✓，直接进入工作台 →"
+                } else if !gates.prerequisites_ready {
+                    let btnLabel = (gates.blocking_button_label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    footerPrimaryBtn.title = btnLabel.isEmpty ? "请先补齐上方未就绪项" : "👉 \(btnLabel)"
+                } else {
+                    footerPrimaryBtn.title = "下一步：获取钥匙连接微信 →"
+                }
+            } else {
+                footerPrimaryBtn.title = "下一步：开启权限 →"
+            }
 
         case .permissions:
             footerSecondaryBtn.isHidden = false
@@ -1209,7 +1224,11 @@ final class OnboardingViewController: NSObject {
 
             default:
                 footerPrimaryBtn.isEnabled = false
-                footerPrimaryBtn.title = "正在连接微信，请稍候…"
+                if case .waitingRelogin(let rem, _, _) = stateMachine.keyMachine.stage {
+                    footerPrimaryBtn.title = "正在等待确认（剩 \(KeyWizardStateMachine.formatCountdown(rem))）"
+                } else {
+                    footerPrimaryBtn.title = "正在连接微信（约 5～15 秒）"
+                }
                 footerSecondaryBtn.isHidden = true
             }
 
@@ -1321,12 +1340,54 @@ final class OnboardingViewController: NSObject {
         }
     }
 
-    @objc private func handleEnvItemActionClicked(_ sender: NSButton) {
-        let items = stateMachine.preflight?.environment?.items ?? []
-        guard sender.tag >= 0, sender.tag < items.count else { return }
-        if let url = items[sender.tag].settings_url, !url.isEmpty {
+    private func executeEntryGateAction(actionId: String, settingsUrl: String?) {
+        switch actionId {
+        case "open_fda_settings":
+            let targetUrl = (settingsUrl ?? "").isEmpty
+                ? "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+                : (settingsUrl ?? "")
+            onOpenSystemSettings?(targetUrl)
+        case "install_clt":
+            onInstallCommandLineTools?()
+        case "open_wechat":
+            onOpenWeChatApp?()
+        case "restore_official_backup", "restore_official_wechat":
+            onRestoreOfficialBackup?()
+        case "open_wechat_download", "open_storage_settings", "open_software_update":
+            let fallbackUrl = (actionId == "open_wechat_download")
+                ? "https://weixin.qq.com/"
+                : "x-apple.systempreferences:com.apple.settings.Storage"
+            let url = (settingsUrl ?? "").isEmpty ? fallbackUrl : (settingsUrl ?? "")
             onOpenSystemSettings?(url)
+        case "enter_workbench":
+            let targetWxid = stateMachine.preflight?.entry_gates?.target_wxid ?? selectedWxid()
+            if stateMachine.preflight?.config_ready == true && stateMachine.preflight?.configured_wxid == targetWxid {
+                onEnterWorkbench?()
+            } else if !targetWxid.isEmpty {
+                onStartKeyCapture?(.cache, targetWxid, nil)
+            } else {
+                onEnterWorkbench?()
+            }
+        case "start_key_capture":
+            if stateMachine.advanceFromPreflight() {
+                render(forceRebuildBody: true)
+            } else {
+                render(forceRebuildBody: false)
+            }
+        default:
+            if let u = settingsUrl, !u.isEmpty {
+                onOpenSystemSettings?(u)
+            }
         }
+    }
+
+    @objc private func handleEnvItemActionClicked(_ sender: NSButton) {
+        let items = stateMachine.preflight?.entry_gates?.items
+            ?? stateMachine.preflight?.environment?.items
+            ?? []
+        guard sender.tag >= 0, sender.tag < items.count else { return }
+        let item = items[sender.tag]
+        executeEntryGateAction(actionId: item.action_id ?? "", settingsUrl: item.settings_url)
     }
 
     @objc private func handlePermItemActionClicked(_ sender: NSButton) {
@@ -1354,7 +1415,7 @@ final class OnboardingViewController: NSObject {
             let alert = NSAlert()
             alert.messageText = "请先粘贴 64 位连接码"
             alert.informativeText = "在输入框里粘贴之前备份过的 64 位连接码，再点击连接。"
-            alert.addButton(withTitle: "好的")
+            alert.addButton(withTitle: "返回粘贴连接码")
             if let win = rootView.window {
                 alert.beginSheetModal(for: win, completionHandler: nil)
             } else {
@@ -1416,9 +1477,26 @@ final class OnboardingViewController: NSObject {
 
         switch stateMachine.currentStep {
         case .preflight:
+            if let gates = stateMachine.preflight?.entry_gates {
+                if gates.can_enter_workbench_directly {
+                    executeEntryGateAction(actionId: "enter_workbench", settingsUrl: nil)
+                    return
+                }
+                if !gates.prerequisites_ready {
+                    _ = stateMachine.advanceFromPreflight()
+                    render(forceRebuildBody: false)
+                    let blocker = gates.items.first(where: { $0.id != "key_status" && $0.level == "error" })
+                    if let act = gates.blocking_action_id, !act.isEmpty {
+                        executeEntryGateAction(actionId: act, settingsUrl: blocker?.settings_url)
+                    }
+                    return
+                }
+            }
             if stateMachine.advanceFromPreflight() {
                 render(forceRebuildBody: true)
-                onRequestRecheck?()
+                if stateMachine.currentStep == .permissions {
+                    onRequestRecheck?()
+                }
             } else {
                 render(forceRebuildBody: false)
             }

@@ -41,7 +41,7 @@ logs/
 *.dylib
 /lib/
 /dist/
-/web/dist/
+.pytest_cache/
 .venv/
 node_modules/
 __pycache__/

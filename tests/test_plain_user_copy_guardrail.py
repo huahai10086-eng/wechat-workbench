@@ -97,19 +97,23 @@ class TestPlainUserCopyGuardrail(unittest.TestCase):
     def test_native_onboarding_swift_has_reassuring_promise_and_no_scheme_jargon(self) -> None:
         onboarding_txt = (PROJECT_ROOT / "app" / "OnboardingView.swift").read_text(encoding="utf-8")
         self.assertIn("只读取你自己电脑上的聊天记录，不会修改、上传或删除任何数据", onboarding_txt)
-        for line_no, line in enumerate(onboarding_txt.splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith("//"):
+        for swift_name in ("OnboardingView.swift", "PermissionGuideOverlay.swift"):
+            swift_path = PROJECT_ROOT / "app" / swift_name
+            if not swift_path.is_file():
                 continue
-            # 仅检查 Swift 字符串字面量
-            literals = re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', stripped)
-            joined = " ".join(literals)
-            for term in FORBIDDEN_UI_JARGON + ["签名"]:
-                self.assertNotIn(
-                    term,
-                    joined,
-                    f"OnboardingView.swift:{line_no} 字符串字面量不应出现「{term}」: {joined}",
-                )
+            swift_txt = swift_path.read_text(encoding="utf-8")
+            for line_no, line in enumerate(swift_txt.splitlines(), 1):
+                stripped = line.strip()
+                if stripped.startswith("//"):
+                    continue
+                literals = re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', stripped)
+                joined = " ".join(literals)
+                for term in FORBIDDEN_UI_JARGON + ["签名"]:
+                    self.assertNotIn(
+                        term,
+                        joined,
+                        f"{swift_name}:{line_no} 字符串字面量不应出现「{term}」: {joined}",
+                    )
 
     def test_preflight_cards_have_zero_jargon(self) -> None:
         prev = os.environ.get("WECHAT_KEY_OFFLINE_ONLY")
@@ -150,8 +154,10 @@ class TestPlainUserCopyGuardrail(unittest.TestCase):
                     fda_probe_fn=lambda _h, _x: ("granted", "ok"),
                     is_admin_override=True,
                 )
-                blob = json.dumps(pf["environment"], ensure_ascii=False) + json.dumps(
-                    pf["permissions"], ensure_ascii=False
+                blob = (
+                    json.dumps(pf["environment"], ensure_ascii=False)
+                    + json.dumps(pf["permissions"], ensure_ascii=False)
+                    + json.dumps(pf.get("entry_gates") or {}, ensure_ascii=False)
                 )
                 for term in FORBIDDEN_UI_JARGON + ["签名"]:
                     self.assertNotIn(term, blob, f"预检卡片不应出现技术词「{term}」")

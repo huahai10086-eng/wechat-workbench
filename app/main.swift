@@ -11,6 +11,383 @@ private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// F1 就地浮层内可拖拽的本应用图标卡片（拖拽内容为本 `.app` bundle 的 file URL，拖入系统设置列表时显示 `+`）。
+final class DraggableAppBundleCardView: NSView, NSDraggingSource {
+    var appBundleURL: URL {
+        didSet {
+            iconView.image = DraggableAppBundleCardView.loadBundleIcon(for: appBundleURL)
+        }
+    }
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "微信数据工作台")
+    private let hintLabel = NSTextField(labelWithString: "按住这个图标，拖进系统设置「完全磁盘访问权限」列表")
+    private let dragPill = NSTextField(labelWithString: "⋮⋮ 按住拖出")
+
+    init(frame frameRect: NSRect, appBundleURL: URL) {
+        self.appBundleURL = appBundleURL
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1.5
+        layer?.borderColor = OnboardingViewController.brandGreen.withAlphaComponent(0.75).cgColor
+        layer?.backgroundColor = NSColor(calibratedRed: 0.945, green: 0.988, blue: 0.96, alpha: 1.0).cgColor
+
+        iconView.image = DraggableAppBundleCardView.loadBundleIcon(for: appBundleURL)
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.frame = NSRect(x: 16, y: (frameRect.height - 48) / 2, width: 48, height: 48)
+        addSubview(iconView)
+
+        titleLabel.font = NSFont.systemFont(ofSize: 14, weight: .bold)
+        titleLabel.textColor = NSColor(calibratedWhite: 0.10, alpha: 1.0)
+        titleLabel.frame = NSRect(x: 76, y: frameRect.height - 32, width: frameRect.width - 190, height: 20)
+        addSubview(titleLabel)
+
+        hintLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        hintLabel.textColor = NSColor(calibratedWhite: 0.34, alpha: 1.0)
+        hintLabel.frame = NSRect(x: 76, y: 12, width: frameRect.width - 190, height: 18)
+        addSubview(hintLabel)
+
+        dragPill.alignment = .center
+        dragPill.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        dragPill.textColor = OnboardingViewController.deepGreen
+        dragPill.wantsLayer = true
+        dragPill.drawsBackground = false
+        dragPill.layer?.cornerRadius = 13
+        dragPill.layer?.backgroundColor = OnboardingViewController.brandGreen.withAlphaComponent(0.16).cgColor
+        dragPill.frame = NSRect(x: frameRect.width - 108, y: (frameRect.height - 26) / 2, width: 92, height: 26)
+        addSubview(dragPill)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private static func loadBundleIcon(for url: URL) -> NSImage {
+        let img = NSWorkspace.shared.icon(forFile: url.path)
+        img.size = NSSize(width: 48, height: 48)
+        return img
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        return .copy
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let dragURL = appBundleURL.standardizedFileURL
+        let dragItem = NSDraggingItem(pasteboardWriter: dragURL as NSURL)
+        let dragImage = DraggableAppBundleCardView.loadBundleIcon(for: dragURL)
+        dragImage.size = NSSize(width: 52, height: 52)
+        let iconRect = NSRect(x: 16, y: (bounds.height - 52) / 2, width: 52, height: 52)
+        dragItem.setDraggingFrame(iconRect, contents: dragImage)
+        beginDraggingSession(with: [dragItem], event: event, source: self)
+    }
+}
+
+/// 规范第五节 F1：App 内就地拖拽授权浮层（不跟随系统设置窗口）。
+final class FdaDragOverlayView: NSView {
+    let stateMachine: FdaOverlayStateMachine
+    private let cardView = FlippedView()
+    private let draggableCardView: DraggableAppBundleCardView
+
+    var onReopenSettings: (() -> Void)?
+    var onManualRecheck: (() -> Void)?
+    var onExportDiagnostics: (() -> Void)?
+    var onRevealDiagnostics: (() -> Void)?
+    var onDismiss: (() -> Void)?
+
+    private var pollingStatusLabel: NSTextField?
+    private var exportButton: NSButton?
+    private var isExportingDiagnostics: Bool = false
+    private var hasExportedDiagnosticFile: Bool = false
+    private var lastLayoutSignature: String = ""
+
+    static let cardWidth: CGFloat = 560
+
+    init(frame frameRect: NSRect, stateMachine: FdaOverlayStateMachine, appBundleURL: URL) {
+        self.stateMachine = stateMachine
+        self.draggableCardView = DraggableAppBundleCardView(
+            frame: NSRect(x: 24, y: 0, width: Self.cardWidth - 48, height: 72),
+            appBundleURL: appBundleURL
+        )
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.34).cgColor
+        autoresizingMask = [.width, .height]
+
+        cardView.wantsLayer = true
+        cardView.layer?.cornerRadius = 14
+        cardView.layer?.backgroundColor = NSColor.white.cgColor
+        cardView.layer?.borderWidth = 1
+        cardView.layer?.borderColor = NSColor(calibratedWhite: 0.84, alpha: 1.0).cgColor
+        cardView.layer?.shadowColor = NSColor.black.cgColor
+        cardView.layer?.shadowOpacity = 0.16
+        cardView.layer?.shadowOffset = NSSize(width: 0, height: -6)
+        cardView.layer?.shadowRadius = 18
+        addSubview(cardView)
+
+        syncWithStateMachine(forceLayout: true)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    var currentDraggableBundleURL: URL {
+        get { draggableCardView.appBundleURL }
+        set { draggableCardView.appBundleURL = newValue }
+    }
+
+    func setExportingDiagnostics(_ exporting: Bool, hasExportedFile: Bool) {
+        isExportingDiagnostics = exporting
+        hasExportedDiagnosticFile = hasExportedFile
+        syncWithStateMachine(forceLayout: true)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // 拦截背景点击，保持就地浮层焦点稳定
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        centerCard()
+    }
+
+    private func centerCard() {
+        let w = cardView.frame.width
+        let h = cardView.frame.height
+        let x = max(16, floor((bounds.width - w) / 2))
+        let y = max(16, floor((bounds.height - h) / 2))
+        cardView.frame.origin = NSPoint(x: x, y: y)
+    }
+
+    private func symbolImageView(_ name: String, tint: NSColor, size: CGFloat) -> NSImageView {
+        let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        if #available(macOS 11.0, *),
+           let baseImg = NSImage(systemSymbolName: name, accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: size * 0.86, weight: .semibold)
+            iv.image = baseImg.withSymbolConfiguration(cfg) ?? baseImg
+            iv.contentTintColor = tint
+        }
+        return iv
+    }
+
+    /// 同步状态机到界面：常规每秒跳动仅原地更新计时文案，避免打断正在进行的图标拖拽手势。
+    func syncWithStateMachine(forceLayout: Bool = false) {
+        let sig = "\(stateMachine.isMismatch)|\(stateMachine.showsFallbackButtons)|\(stateMachine.diagnosticHint ?? "")|\(isExportingDiagnostics)|\(hasExportedDiagnosticFile)"
+        if !forceLayout && sig == lastLayoutSignature, let lbl = pollingStatusLabel {
+            lbl.stringValue = stateMachine.pollingStatusText
+            return
+        }
+        lastLayoutSignature = sig
+        rebuildCardLayout()
+    }
+
+    private func rebuildCardLayout() {
+        let W = Self.cardWidth
+        cardView.subviews.forEach { sub in
+            if sub !== draggableCardView {
+                sub.removeFromSuperview()
+            }
+        }
+        if draggableCardView.superview == nil {
+            cardView.addSubview(draggableCardView)
+        }
+
+        var y: CGFloat = 20
+
+        // 1. 失配时首行醒目提示（严格按任务书与契约第六节第 2 条）
+        if stateMachine.isMismatch {
+            let banner = FlippedView(frame: NSRect(x: 24, y: y, width: W - 48, height: 42))
+            banner.wantsLayer = true
+            banner.layer?.cornerRadius = 9
+            banner.layer?.borderWidth = 1
+            banner.layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.75).cgColor
+            banner.layer?.backgroundColor = NSColor(calibratedRed: 1.0, green: 0.96, blue: 0.88, alpha: 1.0).cgColor
+
+            let warnIcon = symbolImageView("exclamationmark.triangle.fill", tint: .systemOrange, size: 18)
+            warnIcon.frame.origin = NSPoint(x: 12, y: 12)
+            banner.addSubview(warnIcon)
+
+            let bannerLbl = NSTextField(wrappingLabelWithString: FdaOverlayStateMachine.mismatchBannerText)
+            bannerLbl.font = NSFont.systemFont(ofSize: 12.8, weight: .bold)
+            bannerLbl.textColor = NSColor(calibratedRed: 0.66, green: 0.26, blue: 0.0, alpha: 1.0)
+            bannerLbl.frame = NSRect(x: 36, y: 11, width: W - 96, height: 20)
+            banner.addSubview(bannerLbl)
+
+            cardView.addSubview(banner)
+            y += 54
+        }
+
+        // 2. 标题行 + 右上角收起按钮
+        let headerIconName = stateMachine.isMismatch ? "exclamationmark.triangle.fill" : "xmark.octagon.fill"
+        let headerTint: NSColor = stateMachine.isMismatch ? .systemOrange : .systemRed
+        let headIcon = symbolImageView(headerIconName, tint: headerTint, size: 22)
+        headIcon.frame.origin = NSPoint(x: 24, y: y + 2)
+        cardView.addSubview(headIcon)
+
+        let titleLbl = NSTextField(labelWithString: stateMachine.headlineText)
+        titleLbl.font = NSFont.systemFont(ofSize: 17, weight: .bold)
+        titleLbl.textColor = NSColor(calibratedWhite: 0.10, alpha: 1.0)
+        titleLbl.frame = NSRect(x: 52, y: y, width: W - 184, height: 24)
+        cardView.addSubview(titleLbl)
+
+        let closeBtn = NSButton(title: FdaOverlayStateMachine.dismissButtonTitle, target: self, action: #selector(handleDismissClicked))
+        closeBtn.bezelStyle = .rounded
+        closeBtn.font = NSFont.systemFont(ofSize: 12)
+        closeBtn.frame = NSRect(x: W - 124, y: y - 2, width: 100, height: 28)
+        cardView.addSubview(closeBtn)
+        y += 32
+
+        let subLbl = NSTextField(wrappingLabelWithString: stateMachine.subtitleText)
+        subLbl.font = NSFont.systemFont(ofSize: 12.5)
+        subLbl.textColor = NSColor(calibratedWhite: 0.34, alpha: 1.0)
+        subLbl.frame = NSRect(x: 24, y: y, width: W - 48, height: 20)
+        cardView.addSubview(subLbl)
+        y += 30
+
+        // 3. 三步就地引导 + 可拖拽应用包图标
+        let step1Lbl = NSTextField(labelWithString: FdaOverlayStateMachine.step1Text)
+        step1Lbl.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        step1Lbl.textColor = NSColor(calibratedWhite: 0.14, alpha: 1.0)
+        step1Lbl.frame = NSRect(x: 24, y: y, width: W - 48, height: 20)
+        cardView.addSubview(step1Lbl)
+        y += 26
+
+        draggableCardView.frame = NSRect(x: 24, y: y, width: W - 48, height: 72)
+        y += 84
+
+        let step2Lbl = NSTextField(labelWithString: FdaOverlayStateMachine.step2Text)
+        step2Lbl.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        step2Lbl.textColor = NSColor(calibratedWhite: 0.14, alpha: 1.0)
+        step2Lbl.frame = NSRect(x: 24, y: y, width: W - 48, height: 20)
+        cardView.addSubview(step2Lbl)
+        y += 26
+
+        let step3Lbl = NSTextField(labelWithString: FdaOverlayStateMachine.step3Text)
+        step3Lbl.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        step3Lbl.textColor = NSColor(calibratedWhite: 0.14, alpha: 1.0)
+        step3Lbl.frame = NSRect(x: 24, y: y, width: W - 48, height: 20)
+        cardView.addSubview(step3Lbl)
+        y += 30
+
+        // 4. 每秒自动检测状态栏 + 重新打开系统设置按钮
+        let statusBox = FlippedView(frame: NSRect(x: 24, y: y, width: W - 48, height: 40))
+        statusBox.wantsLayer = true
+        statusBox.layer?.cornerRadius = 8
+        statusBox.layer?.backgroundColor = NSColor(calibratedWhite: 0.96, alpha: 1.0).cgColor
+
+        let clockIcon = symbolImageView("clock", tint: .secondaryLabelColor, size: 16)
+        clockIcon.frame.origin = NSPoint(x: 12, y: 12)
+        statusBox.addSubview(clockIcon)
+
+        let pollLbl = NSTextField(labelWithString: stateMachine.pollingStatusText)
+        pollLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        pollLbl.textColor = NSColor(calibratedWhite: 0.28, alpha: 1.0)
+        pollLbl.lineBreakMode = .byTruncatingTail
+        pollLbl.frame = NSRect(x: 34, y: 11, width: W - 252, height: 18)
+        statusBox.addSubview(pollLbl)
+        self.pollingStatusLabel = pollLbl
+
+        let openSetBtn = NSButton(title: FdaOverlayStateMachine.reopenSettingsButtonTitle, target: self, action: #selector(handleReopenSettingsClicked))
+        openSetBtn.bezelStyle = .rounded
+        openSetBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        if #available(macOS 11.0, *) {
+            openSetBtn.bezelColor = OnboardingViewController.brandGreen
+        }
+        openSetBtn.frame = NSRect(x: W - 210, y: 6, width: 152, height: 28)
+        statusBox.addSubview(openSetBtn)
+
+        cardView.addSubview(statusBox)
+        y += 50
+
+        // 5. 满 30 秒仍未生效时露出兜底双按钮：[我已打开，重新检测] [还是不行，导出诊断]
+        if stateMachine.showsFallbackButtons {
+            let recheckBtn = NSButton(
+                title: FdaOverlayStateMachine.recheckButtonTitle,
+                target: self,
+                action: #selector(handleManualRecheckClicked)
+            )
+            recheckBtn.bezelStyle = .rounded
+            recheckBtn.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+            recheckBtn.frame = NSRect(x: 24, y: y, width: 172, height: 32)
+            cardView.addSubview(recheckBtn)
+
+            let expTitle = isExportingDiagnostics ? "正在导出诊断…" : FdaOverlayStateMachine.exportDiagnosticsButtonTitle
+            let expBtn = NSButton(
+                title: expTitle,
+                target: self,
+                action: #selector(handleExportDiagnosticsClicked)
+            )
+            expBtn.bezelStyle = .rounded
+            expBtn.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+            expBtn.isEnabled = !isExportingDiagnostics
+            expBtn.frame = NSRect(x: 204, y: y, width: 176, height: 32)
+            cardView.addSubview(expBtn)
+            self.exportButton = expBtn
+
+            if hasExportedDiagnosticFile {
+                let revealBtn = NSButton(
+                    title: "在访达中查看诊断包",
+                    target: self,
+                    action: #selector(handleRevealDiagnosticsClicked)
+                )
+                revealBtn.bezelStyle = .rounded
+                revealBtn.font = NSFont.systemFont(ofSize: 12)
+                revealBtn.frame = NSRect(x: 388, y: y + 2, width: 148, height: 28)
+                cardView.addSubview(revealBtn)
+            }
+            y += 40
+        }
+
+        // 6. 行内诊断导出提示（避免弹窗套弹窗）
+        if let hint = stateMachine.diagnosticHint, !hint.isEmpty {
+            let hintBox = FlippedView(frame: NSRect(x: 24, y: y, width: W - 48, height: 34))
+            hintBox.wantsLayer = true
+            hintBox.layer?.cornerRadius = 7
+            hintBox.layer?.backgroundColor = NSColor(calibratedRed: 0.94, green: 0.975, blue: 0.955, alpha: 1.0).cgColor
+
+            let hintLbl = NSTextField(labelWithString: hint)
+            hintLbl.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            hintLbl.textColor = OnboardingViewController.deepGreen
+            hintLbl.lineBreakMode = .byTruncatingMiddle
+            hintLbl.frame = NSRect(x: 12, y: 8, width: W - 72, height: 18)
+            hintBox.addSubview(hintLbl)
+
+            cardView.addSubview(hintBox)
+            y += 42
+        }
+
+        let totalH = y + 12
+        cardView.frame = NSRect(x: cardView.frame.origin.x, y: cardView.frame.origin.y, width: W, height: totalH)
+        centerCard()
+    }
+
+    @objc private func handleReopenSettingsClicked() {
+        onReopenSettings?()
+    }
+
+    @objc private func handleManualRecheckClicked() {
+        onManualRecheck?()
+    }
+
+    @objc private func handleExportDiagnosticsClicked() {
+        onExportDiagnostics?()
+    }
+
+    @objc private func handleRevealDiagnosticsClicked() {
+        onRevealDiagnostics?()
+    }
+
+    @objc private func handleDismissClicked() {
+        onDismiss?()
+    }
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var workbenchContainerView: NSView!
@@ -46,13 +423,43 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     var isPreflightCheckInFlight = false
     var activeStatusFileURL: URL?
 
-    lazy var port: Int = {
+    // 2.2.2 State Layer: env.json Store, Port Self-Healing, FDA Tri-State & F1 Drag Overlay
+    let envStore = WorkbenchEnvStore()
+    var latestEnvState: WorkbenchEnvState?
+    var latestFdaTriState: FdaTriState = .unknown
+    let fdaOverlayMachine = FdaOverlayStateMachine()
+    var fdaOverlayView: FdaDragOverlayView?
+    var fdaOverlayPollTimer: Timer?
+    var isFdaOverlayProbeInFlight = false
+    var hasAutoTriggeredStartupFdaOverlay = false
+    var lastExportedDiagnosticPath: String?
+
+    private let portLock = NSLock()
+    lazy var preferredBasePort: Int = {
         if let raw = ProcessInfo.processInfo.environment["WECHAT_WORKBENCH_PORT"],
            let customPort = Int(raw), customPort > 1024, customPort < 65535 {
             return customPort
         }
-        return 28765
+        return WorkbenchPortProbe.defaultBasePort
     }()
+    private var _activePort: Int?
+    var port: Int {
+        get {
+            portLock.lock()
+            defer { portLock.unlock() }
+            if let current = _activePort {
+                return current
+            }
+            let base = preferredBasePort
+            _activePort = base
+            return base
+        }
+        set {
+            portLock.lock()
+            _activePort = newValue
+            portLock.unlock()
+        }
+    }
 
     lazy var preflightTimeoutSeconds: TimeInterval = {
         if let raw = ProcessInfo.processInfo.environment["WECHAT_PREFLIGHT_TIMEOUT"],
@@ -74,7 +481,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     private var hasResolvedInitialDataRoot: Bool = false
     private var pendingPreflightRerun: Bool = false
     lazy var projectRoot: String = AppDelegate.resolveProjectRoot()
-    var activeDataRoot: String = WorkbenchDataRootResolver.defaultAppSupportDir(userHome: NSHomeDirectory())
+    var activeDataRoot: String = WorkbenchDataRootResolver.defaultAppSupportDir(userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome())
 
     static func isValidProjectRoot(_ path: String) -> Bool {
         let fm = FileManager.default
@@ -124,7 +531,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         return WorkbenchDataRootResolver.buildPythonSubprocessEnvironment(
             baseEnv: ProcessInfo.processInfo.environment,
             dataRoot: effectiveRoot,
-            userHome: NSHomeDirectory(),
+            port: self.port,
+            userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome(),
             extra: extra
         )
     }
@@ -141,16 +549,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         let skipLegacy = ProcessInfo.processInfo.environment["WECHAT_SKIP_LEGACY_DEV_PROBE"] == "1"
         return WorkbenchDataRootResolver.resolveDataRootOnBackgroundQueue(
             codeRoot: codeRoot,
-            userHome: NSHomeDirectory(),
+            userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome(),
             explicitDataDir: explicitData,
             skipLegacyProbe: skipLegacy
         ).dataRoot
     }
 
-    /// 统一执行 cli.py 子进程的唯一入口（自动传入 WECHAT_WORKBENCH_DATA_DIR 与 WECHAT_REAL_USER_HOME）
+    /// 统一执行 cli.py 子进程的唯一入口（自动传入 WECHAT_WORKBENCH_DATA_DIR、WECHAT_WORKBENCH_PORT 与 WECHAT_REAL_USER_HOME）
     static func runPythonCLIOffMainThread(
         projectRoot: String,
         dataRoot: String,
+        port: Int? = nil,
         cliSubcommandArgs: [String],
         extraEnv: [String: String] = [:],
         stdinData: Data? = nil,
@@ -160,7 +569,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         let env = WorkbenchDataRootResolver.buildPythonSubprocessEnvironment(
             baseEnv: ProcessInfo.processInfo.environment,
             dataRoot: dataRoot,
-            userHome: NSHomeDirectory(),
+            port: port,
+            userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome(),
             extra: extraEnv
         )
         return BoundedSubprocessRunner.run(
@@ -214,7 +624,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         let explicitData = ProcessInfo.processInfo.environment["WECHAT_WORKBENCH_DATA_DIR"]
         let quick = WorkbenchDataRootResolver.quickNonBlockingCheck(
             codeRoot: projectRoot,
-            userHome: NSHomeDirectory(),
+            userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome(),
             explicitDataDir: explicitData
         )
         if let known = quick.knownDataRoot {
@@ -250,11 +660,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
 
     private func startAsyncStartupPipeline(alreadyEnteredWorkbench: Bool) {
         let codeRoot = self.projectRoot
-        let home = NSHomeDirectory()
+        let home = WorkbenchDataRootResolver.resolveEffectiveUserHome()
         let explicitData = ProcessInfo.processInfo.environment["WECHAT_WORKBENCH_DATA_DIR"]
         let skipLegacy = ProcessInfo.processInfo.environment["WECHAT_SKIP_LEGACY_DEV_PROBE"] == "1"
 
-        // 后台任务 1：若尚未确认配置，异步探测本机已运行服务与历史开发目录配置；一旦发现是老用户，不等预检直接拉起并进入工作台！
+        // 规范 0.1 第 5 条：启动即后台执行 lldb 冷启动预热，用户点按钮时条件已热好
+        DispatchQueue.global(qos: .utility).async {
+            WorkbenchWarmup.warmUpLldbOffMainThread()
+        }
+
+        // 后台任务 1：解析 data_root -> 立即写 env.json（含签名对比）-> 秒级检测容器 FDA 三态 -> 发现失效自动弹设置页与拖拽浮层
         if !alreadyEnteredWorkbench {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self = self else { return }
@@ -264,10 +679,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                     explicitDataDir: explicitData,
                     skipLegacyProbe: skipLegacy
                 )
+                let envState = self.envStore.writeEnvStateOffMainThread(
+                    dataRoot: resolved.dataRoot,
+                    port: self.port,
+                    userHome: home
+                )
+                let fdaState = WorkbenchFdaDetector.detectFdaStateOffMainThread(
+                    userHome: home,
+                    dataRoot: resolved.dataRoot,
+                    changedSinceLastRun: envState.signing.changed_since_last_run
+                )
                 DispatchQueue.main.async {
                     self.activeDataRoot = resolved.dataRoot
                     self.hasResolvedInitialDataRoot = true
                     self.isResolvingInitialDataRoot = false
+                    self.latestEnvState = envState
+                    self.latestFdaTriState = fdaState
                     if resolved.isConfigured && !self.hasEnteredConfiguredWorkbench && !self.userManuallyOpenedWizard {
                         self.stopAutoRecheckTimer()
                         self.enterWorkbenchImmediatelyForConfiguredUser()
@@ -275,6 +702,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                         // 新用户也在后台预热本地空服务，但绝不阻塞界面
                         self.ensureServerRunningAsync()
                     }
+                    self.autoTriggerStartupFdaFlowIfNeeded(fdaState)
                     // 数据目录确定后启动带 20 秒超时的后台环境预检
                     self.refreshPreflightAsync()
                 }
@@ -282,12 +710,45 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         } else {
             isResolvingInitialDataRoot = false
             hasResolvedInitialDataRoot = true
+            let knownRoot = activeDataRoot
+            // 在 serverQueue 顺序执行，确保 ensureServerRunningOffMainThread 先完成端口自愈并写入最终端口
+            serverQueue.async { [weak self] in
+                guard let self = self else { return }
+                let envState = self.envStore.writeEnvStateOffMainThread(
+                    dataRoot: knownRoot,
+                    port: self.port,
+                    userHome: home
+                )
+                let fdaState = WorkbenchFdaDetector.detectFdaStateOffMainThread(
+                    userHome: home,
+                    dataRoot: knownRoot,
+                    changedSinceLastRun: envState.signing.changed_since_last_run
+                )
+                DispatchQueue.main.async {
+                    self.latestEnvState = envState
+                    self.latestFdaTriState = fdaState
+                    self.autoTriggerStartupFdaFlowIfNeeded(fdaState)
+                }
+            }
             // 已配置用户：工作台已在拉起，并行在后台跑预检，回来后更新顶栏状态
             refreshPreflightAsync()
         }
     }
 
+    func notifyWebViewRefreshHealth() {
+        guard let wv = webView else { return }
+        wv.evaluateJavaScript(
+            "window.__workbenchRefreshHealth && window.__workbenchRefreshHealth()",
+            completionHandler: nil
+        )
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
+        // 契约第六节第 8 条 & 任务书第 5 条：App 重新激活时调用前端 __workbenchRefreshHealth
+        notifyWebViewRefreshHealth()
+        if fdaOverlayMachine.isVisible {
+            probeFdaOverlayOnceAsync()
+        }
         if isResolvingInitialDataRoot || onboardingState.isBusy { return }
         // 无论处于开箱向导还是已进入主工作台，从「系统设置」授权后切回窗口均立即自动重检，无需重启软件
         refreshPreflightAsync()
@@ -351,6 +812,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.userContentController.add(WeakScriptMessageProxy(target: self), name: "workbenchAccountChanged")
+        config.userContentController.add(WeakScriptMessageProxy(target: self), name: "workbench")
 
         let webFrame = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - barHeight)
         webView = WKWebView(frame: webFrame, configuration: config)
@@ -364,6 +826,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         onboardingController.rootView.autoresizingMask = [.width, .height]
         onboardingController.rootView.isHidden = true
         rootView.addSubview(onboardingController.rootView)
+
+        let overlay = FdaDragOverlayView(
+            frame: bounds,
+            stateMachine: fdaOverlayMachine,
+            appBundleURL: AppDelegate.resolveDraggableAppBundleURL()
+        )
+        overlay.isHidden = true
+        overlay.onReopenSettings = { [weak self] in
+            self?.openExternalSystemSettingsSafely(WorkbenchFdaDetector.systemSettingsFdaURL)
+        }
+        overlay.onManualRecheck = { [weak self] in
+            guard let self = self else { return }
+            self.fdaOverlayMachine.updateDiagnosticHint("正在重新检测完全磁盘访问权限…")
+            self.fdaOverlayView?.syncWithStateMachine(forceLayout: true)
+            self.probeFdaOverlayOnceAsync()
+            self.refreshPreflightAsync()
+        }
+        overlay.onExportDiagnostics = { [weak self] in
+            self?.exportDiagnosticsFromOverlay()
+        }
+        overlay.onRevealDiagnostics = { [weak self] in
+            guard let path = self?.lastExportedDiagnosticPath, !path.isEmpty else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+        overlay.onDismiss = { [weak self] in
+            self?.dismissFdaOverlay()
+        }
+        rootView.addSubview(overlay)
+        self.fdaOverlayView = overlay
     }
 
     func showOnboarding(resetToStep: OnboardingStep? = nil, triggerImmediateRecheck: Bool = true) {
@@ -420,9 +911,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             self.refreshPreflightAsync()
         }
 
-        onboardingController.onOpenSystemSettings = { urlString in
-            if let url = URL(string: urlString) {
-                NSWorkspace.shared.open(url)
+        onboardingController.onOpenSystemSettings = { [weak self] urlString in
+            guard let self = self else { return }
+            if urlString.contains("Privacy_AllFiles") {
+                self.presentFdaAuthorizationFlow(urlString: urlString, preferredState: nil)
+            } else if urlString.hasPrefix("https://weixin.qq.com") {
+                if !self.shouldSuppressExternalWorkspaceOpen, let u = URL(string: urlString) {
+                    NSWorkspace.shared.open(u)
+                }
+            } else {
+                self.openExternalSystemSettingsSafely(urlString)
+            }
+        }
+
+        onboardingController.onOpenWeChatApp = { [weak self] in
+            guard let self = self else { return }
+            self.openOfficialWeChatAppSafely()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.refreshPreflightAsync()
             }
         }
 
@@ -571,7 +1077,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 return .success(decoded)
             }
             let errText = String(data: stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return .failed(errText.isEmpty ? "环境检测返回异常（退出码 \(code)）" : errText)
+            return .failed(errText.isEmpty ? "暂时未能读取本机环境状态（状态 \(code)），请点击重新检测" : errText)
         }
     }
 
@@ -595,9 +1101,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             if let serverRoot = rawCheck.data_root, !serverRoot.isEmpty {
                 let keepCurrentConfiguredRoot = WorkbenchDataRootResolver.hasConfiguredData(in: activeDataRoot)
                     && !WorkbenchDataRootResolver.hasConfiguredData(in: serverRoot)
-                if !keepCurrentConfiguredRoot {
+                if !keepCurrentConfiguredRoot && activeDataRoot != serverRoot {
                     activeDataRoot = serverRoot
                     hasResolvedInitialDataRoot = true
+                    let updatedRoot = serverRoot
+                    let curPort = self.port
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        guard let self = self else { return }
+                        let snap = self.envStore.writeEnvStateOffMainThread(dataRoot: updatedRoot, port: curPort)
+                        DispatchQueue.main.async {
+                            self.latestEnvState = snap
+                        }
+                    }
                 }
             }
 
@@ -623,11 +1138,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                     wxkey_ready: rawCheck.wxkey_ready,
                     pending_official_backup: rawCheck.pending_official_backup,
                     wechat_running: rawCheck.wechat_running,
+                    wechat_logged_in: rawCheck.wechat_logged_in,
+                    logged_in_wxid: rawCheck.logged_in_wxid,
+                    logged_in_nickname: rawCheck.logged_in_nickname,
+                    logged_in_display_name: rawCheck.logged_in_display_name,
+                    logged_in_alias: rawCheck.logged_in_alias,
                     wechat_app: rawCheck.wechat_app,
                     sip: SipStatus(sip_disabled: true, detail: "已确认关闭系统保护（SIP）"),
                     lldb: rawCheck.lldb,
                     environment: rawCheck.environment,
                     permissions: rawCheck.permissions,
+                    entry_gates: rawCheck.entry_gates,
                     accounts: rawCheck.accounts,
                     external_cache_available: rawCheck.external_cache_available,
                     external_cache_sources: rawCheck.external_cache_sources
@@ -638,13 +1159,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             onboardingState.updatePreflight(effectiveCheck, detectedChip: SipGuideController.detectChip())
             applyPreflightToTopBar(effectiveCheck)
 
-            // 用户在系统设置补齐完全磁盘访问权限后切回工作台：自动刷新本地服务与界面，立即恢复新消息同步
-            if wasFdaDenied,
-               effectiveCheck.permissions?.full_disk_access_granted == true,
-               hasEnteredConfiguredWorkbench,
-               !isShowingOnboarding,
-               !isNoServerPreviewMode {
-                restartServerAndReload()
+            // 用户在系统设置补齐完全磁盘访问权限后自动转绿：关闭浮层并通知前端刷新 health，无需重启服务
+            if effectiveCheck.permissions?.full_disk_access_granted == true {
+                latestFdaTriState = .ok
+                if fdaOverlayMachine.isVisible {
+                    stopFdaOverlayPolling()
+                    fdaOverlayMachine.dismiss()
+                    fdaOverlayView?.isHidden = true
+                }
+                if wasFdaDenied {
+                    ensureServerRunningAsync()
+                    notifyWebViewRefreshHealth()
+                }
+            } else if effectiveCheck.permissions?.full_disk_access_granted == false, !serverConfirmedSourceReadable {
+                let isMis = (effectiveCheck.permissions?.fda_status == "mismatch")
+                    || (effectiveCheck.permissions?.stale_after_upgrade == true)
+                    || (latestEnvState?.signing.changed_since_last_run == true)
+                let inferred: FdaTriState = isMis ? .mismatch : .missing
+                latestFdaTriState = inferred
+                autoTriggerStartupFdaFlowIfNeeded(inferred)
             }
 
             // 若首次启动时老配置延迟识别完成且用户尚未主动操作向导，自动进工作台
@@ -735,9 +1268,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
 
     @objc func openKeySetupWizard() {
         if topBarActionOpensPrivacyFDA {
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                NSWorkspace.shared.open(url)
-            }
+            presentFdaAuthorizationFlow(urlString: WorkbenchFdaDetector.systemSettingsFdaURL, preferredState: nil)
             return
         }
         userManuallyOpenedWizard = true
@@ -776,6 +1307,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 self.quickSyncButton.title = "↻ 同步最新消息"
                 switch res {
                 case .completed(let code, _, _) where code == 0:
+                    self.notifyWebViewRefreshHealth()
                     if !self.isNoServerPreviewMode {
                         self.restartServerAndReload()
                     }
@@ -783,45 +1315,44 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 case .timedOut:
                     let alert = NSAlert()
                     alert.messageText = "同步等待超时"
-                    alert.informativeText = "若屏幕上弹出了系统访问权限询问框，请先点击「允许」后再点同步重试。"
+                    alert.informativeText = "若屏幕上弹出了系统访问权限询问框，请先点击「允许」后再重试同步。"
                     alert.alertStyle = .warning
-                    alert.addButton(withTitle: "好的")
-                    alert.runModal()
+                    alert.addButton(withTitle: "重新同步消息")
+                    alert.addButton(withTitle: "关闭提示")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        self.handleQuickSyncClicked()
+                    }
                 case .completed(_, let out, let err):
                     let errStr = String(data: err.isEmpty ? out : err, encoding: .utf8) ?? ""
                     let friendly = HumanFriendlyError.explain(errorCode: nil, rawMessage: errStr)
-                    let alert = NSAlert()
-                    alert.messageText = friendly.headline
-                    alert.informativeText = friendly.formattedBody
-                    alert.alertStyle = .warning
                     if friendly.isPermissionIssue {
-                        alert.addButton(withTitle: "打开系统设置刷新权限")
-                        alert.addButton(withTitle: "打开配置向导")
-                        alert.addButton(withTitle: "取消")
-                        let choice = alert.runModal()
-                        if choice == .alertFirstButtonReturn {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        } else if choice == .alertSecondButtonReturn {
-                            self.userManuallyOpenedWizard = true
-                            self.showOnboarding(resetToStep: .permissions)
-                        }
+                        self.presentFdaAuthorizationFlow(
+                            urlString: WorkbenchFdaDetector.systemSettingsFdaURL,
+                            preferredState: nil
+                        )
                     } else {
+                        let alert = NSAlert()
+                        alert.messageText = friendly.headline
+                        alert.informativeText = friendly.formattedBody
+                        alert.alertStyle = .warning
                         alert.addButton(withTitle: "打开配置向导")
-                        alert.addButton(withTitle: "取消")
+                        alert.addButton(withTitle: "关闭提示")
                         if alert.runModal() == .alertFirstButtonReturn {
                             self.userManuallyOpenedWizard = true
                             self.showOnboarding(resetToStep: .preflight)
                         }
                     }
                 case .launchFailed(let msg):
+                    let friendly = HumanFriendlyError.explain(errorCode: nil, rawMessage: msg)
                     let alert = NSAlert()
-                    alert.messageText = "无法启动同步进程"
-                    alert.informativeText = HumanFriendlyError.stripTechnicalTraceback(msg)
+                    alert.messageText = friendly.headline
+                    alert.informativeText = friendly.formattedBody
                     alert.alertStyle = .warning
-                    alert.addButton(withTitle: "好的")
-                    alert.runModal()
+                    alert.addButton(withTitle: "重新同步消息")
+                    alert.addButton(withTitle: "关闭提示")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        self.handleQuickSyncClicked()
+                    }
                 }
             }
         }
@@ -882,8 +1413,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 "⚠️ 注意：重新连接会暂时关掉正在用的微信几分钟。除非确实连不上，否则直接点「进入工作台」即可。"
             alert.alertStyle = .warning
             alert.addButton(withTitle: "不用重连，进入工作台")
-            alert.addButton(withTitle: "确定重新连接")
-            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "确定重新获取（会暂时重启微信）")
+            alert.addButton(withTitle: "取消重连")
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard let self = self else { return }
                 if response == .alertFirstButtonReturn {
@@ -1029,7 +1560,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         let root = projectRoot
         let cliPath = (root as NSString).appendingPathComponent("cli.py")
         let knownRoot: String? = hasResolvedInitialDataRoot ? activeDataRoot : nil
-        let userHome = NSHomeDirectory()
+        let userHome = WorkbenchDataRootResolver.resolveEffectiveUserHome()
         let statusURL = prepareStatusFileURL()
         let capTimeout = defaultCaptureTimeout
 
@@ -1130,6 +1661,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 }
                 self.onboardingState.recordKeyCaptureOutcome()
                 self.onboardingController.render(forceRebuildBody: true)
+                self.notifyWebViewRefreshHealth()
 
                 if self.onboardingState.currentStep == .firstSync {
                     self.runOnboardingFirstSync()
@@ -1195,6 +1727,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 )
                 self.onboardingController.render(forceRebuildBody: true)
                 self.refreshPreflightAsync()
+                self.notifyWebViewRefreshHealth()
                 if ok && !self.isNoServerPreviewMode {
                     self.restartServerAndReload()
                 }
@@ -1207,7 +1740,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         let root = projectRoot
         let cliPath = (root as NSString).appendingPathComponent("cli.py")
         let knownRoot: String? = hasResolvedInitialDataRoot ? activeDataRoot : nil
-        let userHome = NSHomeDirectory()
+        let userHome = WorkbenchDataRootResolver.resolveEffectiveUserHome()
         onboardingState.keyMachine.beginFlow(mode: .lldb42, timeoutSeconds: 60)
         onboardingState.keyMachine.applyStatusEvent(WizardStatusFileEvent(
             phase: "restoring_signature",
@@ -1267,14 +1800,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         return URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private func isCompatibleServerAliveOffMainThread(expectedCodeRoot: String, expectedDataRoot: String) -> Bool {
+    private func isCompatibleServerAliveOffMainThread(
+        expectedCodeRoot: String,
+        expectedDataRoot: String,
+        candidatePort: Int? = nil
+    ) -> Bool {
         let reuseExternal = (ProcessInfo.processInfo.environment["WECHAT_REUSE_EXTERNAL_SERVER"] == "1")
         if !reuseExternal {
             guard let proc = serverProcess, proc.isRunning else {
                 return false
             }
         }
-        guard let url = URL(string: "http://127.0.0.1:\(port)/api/status") else { return false }
+        let targetPort = candidatePort ?? self.port
+        guard let url = URL(string: "http://127.0.0.1:\(targetPort)/api/status") else { return false }
         var request = URLRequest(url: url)
         request.timeoutInterval = 0.6
         let sema = DispatchSemaphore(value: 0)
@@ -1283,7 +1821,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         let wantCode = AppDelegate.normalizedCanonicalPath(expectedCodeRoot)
         let wantData = AppDelegate.normalizedCanonicalPath(expectedDataRoot)
 
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
             defer { sema.signal() }
             guard let http = response as? HTTPURLResponse, let d = data, d.count > 0 else { return }
             if http.statusCode == 423 {
@@ -1307,7 +1845,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             }
             let srcReadable = (obj["src_any_readable"] as? Bool) == true
             let srcDenied = (obj["src_permission_denied"] as? Bool) == true
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 self?.serverConfirmedSourceReadable = (srcReadable && !srcDenied)
             }
             compatible = true
@@ -1327,48 +1865,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             }
         }
         serverProcess = nil
-
-        // 查找并清理目标端口上遗留的旧版/外部 web/server.py 监听进程（包含未带显式端口号参数启动的实例，绝不误杀非 server.py 进程）
-        let lsofRes = BoundedSubprocessRunner.run(
-            executable: "/usr/sbin/lsof",
-            arguments: ["-ti", "tcp:\(port)", "-sTCP:LISTEN"],
-            timeoutSeconds: 3.0
-        )
-        if case .completed(let code, let out, _) = lsofRes, code == 0,
-           let pidListStr = String(data: out, encoding: .utf8) {
-            let pids = pidListStr
-                .components(separatedBy: .newlines)
-                .compactMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                .filter { $0 > 0 && $0 != ProcessInfo.processInfo.processIdentifier }
-            var serverPids: [Int32] = []
-            for p in pids {
-                let psRes = BoundedSubprocessRunner.run(
-                    executable: "/bin/ps",
-                    arguments: ["-p", "\(p)", "-o", "command="],
-                    timeoutSeconds: 2.0
-                )
-                if case .completed(_, let cmdOut, _) = psRes,
-                   let cmdLine = String(data: cmdOut, encoding: .utf8),
-                   cmdLine.contains("server.py") {
-                    serverPids.append(p)
-                    kill(p, SIGTERM)
-                }
-            }
-            if !serverPids.isEmpty {
-                Thread.sleep(forTimeInterval: 0.2)
-                for p in serverPids {
-                    if kill(p, 0) == 0 {
-                        kill(p, SIGKILL)
-                    }
-                }
-            }
-        }
-
-        _ = BoundedSubprocessRunner.run(
-            executable: "/usr/bin/pkill",
-            arguments: ["-f", "server.py \(port)"],
-            timeoutSeconds: 3.0
-        )
     }
 
     private func ensureServerRunningOffMainThread(forceRestart: Bool = false, dataRoot: String) {
@@ -1380,25 +1876,41 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         if forceRestart {
             stopManagedServerOffMainThread()
         }
-        if !isCompatibleServerAliveOffMainThread(expectedCodeRoot: projectRoot, expectedDataRoot: effRoot) {
+        if !isCompatibleServerAliveOffMainThread(expectedCodeRoot: projectRoot, expectedDataRoot: effRoot, candidatePort: self.port) {
             stopManagedServerOffMainThread()
+
+            // 契约第六节第 4 条：启动服务前探测端口，占用即顺延（28765→28766…最多 10 个）
+            let selectedPort = WorkbenchPortProbe.selectAvailablePort(
+                preferredPort: self.preferredBasePort,
+                maxAttempts: WorkbenchPortProbe.defaultMaxAttempts
+            )
+            self.port = selectedPort
+            let envSnap = self.envStore.writeEnvStateOffMainThread(
+                dataRoot: effRoot,
+                port: selectedPort,
+                userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome()
+            )
+            DispatchQueue.main.async { [weak self] in
+                self?.latestEnvState = envSnap
+            }
 
             let serverPy = (projectRoot as NSString).appendingPathComponent("web/server.py")
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            proc.arguments = [serverPy, "\(port)"]
+            proc.arguments = [serverPy, "\(selectedPort)"]
             proc.currentDirectoryURL = URL(fileURLWithPath: projectRoot)
             proc.environment = WorkbenchDataRootResolver.buildPythonSubprocessEnvironment(
                 baseEnv: ProcessInfo.processInfo.environment,
                 dataRoot: effRoot,
-                userHome: NSHomeDirectory()
+                port: selectedPort,
+                userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome()
             )
             try? proc.run()
             self.serverProcess = proc
 
             for _ in 0..<30 {
                 Thread.sleep(forTimeInterval: 0.15)
-                if isCompatibleServerAliveOffMainThread(expectedCodeRoot: projectRoot, expectedDataRoot: effRoot) {
+                if isCompatibleServerAliveOffMainThread(expectedCodeRoot: projectRoot, expectedDataRoot: effRoot, candidatePort: selectedPort) {
                     break
                 }
             }
@@ -1542,7 +2054,200 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "workbenchAccountChanged" {
             refreshPreflightAsync()
+            return
         }
+        if message.name == "workbench" {
+            handleWorkbenchBridgeMessage(message.body)
+        }
+    }
+
+    // MARK: - 2.2.2 Native Workbench Bridge & F1 Drag-and-Drop Overlay
+
+    static func resolveDraggableAppBundleURL() -> URL {
+        let bundleURL = Bundle.main.bundleURL
+        if bundleURL.pathExtension.lowercased() == "app" {
+            return bundleURL
+        }
+        if let execURL = Bundle.main.executableURL {
+            var cursor = execURL.resolvingSymlinksInPath()
+            for _ in 0..<4 {
+                cursor = cursor.deletingLastPathComponent()
+                if cursor.pathExtension.lowercased() == "app" {
+                    return cursor
+                }
+            }
+        }
+        let installedPath = "/Applications/微信数据工作台.app"
+        if FileManager.default.fileExists(atPath: installedPath) {
+            return URL(fileURLWithPath: installedPath)
+        }
+        return bundleURL
+    }
+
+    private var shouldSuppressExternalWorkspaceOpen: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["WECHAT_KEY_OFFLINE_ONLY"] == "1" || env["WECHAT_SUPPRESS_EXTERNAL_OPEN"] == "1"
+    }
+
+    func openExternalSystemSettingsSafely(_ urlString: String) {
+        guard urlString.hasPrefix("x-apple.systempreferences:"),
+              let url = URL(string: urlString) else { return }
+        guard !shouldSuppressExternalWorkspaceOpen else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func openOfficialWeChatAppSafely() {
+        guard !shouldSuppressExternalWorkspaceOpen else { return }
+        let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.tencent.xinWeChat")
+            ?? URL(fileURLWithPath: "/Applications/WeChat.app")
+        guard FileManager.default.fileExists(atPath: appURL.path) else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: appURL, configuration: cfg, completionHandler: nil)
+    }
+
+    func handleWorkbenchBridgeMessage(_ body: Any) {
+        switch WorkbenchBridgeCommand.parse(body: body) {
+        case .openSettings(let urlString):
+            if urlString.contains("Privacy_AllFiles") {
+                presentFdaAuthorizationFlow(urlString: urlString, preferredState: nil)
+            } else {
+                openExternalSystemSettingsSafely(urlString)
+            }
+        case .openWeChat:
+            openOfficialWeChatAppSafely()
+        case .ignored:
+            break
+        }
+    }
+
+    func autoTriggerStartupFdaFlowIfNeeded(_ state: FdaTriState) {
+        guard state == .missing || state == .mismatch else { return }
+        guard !hasAutoTriggeredStartupFdaOverlay else { return }
+        hasAutoTriggeredStartupFdaOverlay = true
+        presentFdaAuthorizationFlow(
+            urlString: WorkbenchFdaDetector.systemSettingsFdaURL,
+            preferredState: state
+        )
+    }
+
+    private func inferCurrentOverlayFdaState(preferredState: FdaTriState?) -> FdaTriState {
+        if let pref = preferredState, (pref == .mismatch || pref == .missing) {
+            return pref
+        }
+        if latestFdaTriState == .mismatch || latestFdaTriState == .missing {
+            return latestFdaTriState
+        }
+        let changed = latestEnvState?.signing.changed_since_last_run == true
+        let pfMis = (onboardingState.preflight?.permissions?.fda_status == "mismatch")
+            || (onboardingState.preflight?.permissions?.stale_after_upgrade == true)
+        let hadPrior = WorkbenchFdaDetector.hasEverGrantedFdaOrConfigured(dataRoot: activeDataRoot)
+        return (changed || pfMis || hadPrior) ? .mismatch : .missing
+    }
+
+    func presentFdaAuthorizationFlow(urlString: String, preferredState: FdaTriState?) {
+        let targetState = inferCurrentOverlayFdaState(preferredState: preferredState)
+        openExternalSystemSettingsSafely(urlString)
+        fdaOverlayMachine.present(state: targetState)
+        if let overlay = fdaOverlayView, let rootView = window.contentView {
+            overlay.frame = rootView.bounds
+            overlay.currentDraggableBundleURL = AppDelegate.resolveDraggableAppBundleURL()
+            overlay.syncWithStateMachine(forceLayout: true)
+            overlay.isHidden = false
+            rootView.addSubview(overlay, positioned: .above, relativeTo: nil)
+        }
+        startFdaOverlayPolling()
+    }
+
+    func dismissFdaOverlay() {
+        stopFdaOverlayPolling()
+        fdaOverlayMachine.dismiss()
+        fdaOverlayView?.isHidden = true
+    }
+
+    func startFdaOverlayPolling() {
+        stopFdaOverlayPolling()
+        fdaOverlayPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.probeFdaOverlayOnceAsync()
+        }
+    }
+
+    func stopFdaOverlayPolling() {
+        fdaOverlayPollTimer?.invalidate()
+        fdaOverlayPollTimer = nil
+    }
+
+    func probeFdaOverlayOnceAsync() {
+        guard fdaOverlayMachine.isVisible, !isFdaOverlayProbeInFlight else { return }
+        isFdaOverlayProbeInFlight = true
+        let changed = latestEnvState?.signing.changed_since_last_run ?? false
+        let currentRoot = activeDataRoot
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let detected = WorkbenchFdaDetector.detectFdaStateOffMainThread(
+                userHome: WorkbenchDataRootResolver.resolveEffectiveUserHome(),
+                dataRoot: currentRoot,
+                changedSinceLastRun: changed
+            )
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isFdaOverlayProbeInFlight = false
+                self.latestFdaTriState = detected
+                let becameOk = self.fdaOverlayMachine.recordPollTick(currentState: detected)
+                if becameOk {
+                    self.stopFdaOverlayPolling()
+                    self.fdaOverlayView?.isHidden = true
+                    self.ensureServerRunningAsync()
+                    self.notifyWebViewRefreshHealth()
+                    self.refreshPreflightAsync()
+                } else {
+                    self.fdaOverlayView?.syncWithStateMachine()
+                }
+            }
+        }
+    }
+
+    func exportDiagnosticsFromOverlay() {
+        let targetPort = self.port
+        guard let url = URL(string: "http://127.0.0.1:\(targetPort)/api/diagnostics/export") else { return }
+        fdaOverlayView?.setExportingDiagnostics(true, hasExportedFile: lastExportedDiagnosticPath != nil)
+        fdaOverlayMachine.updateDiagnosticHint("正在生成脱敏诊断包…")
+        fdaOverlayView?.syncWithStateMachine(forceLayout: true)
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        req.timeoutInterval = 25.0
+
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let http = response as? HTTPURLResponse,
+                   let d = data,
+                   let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+                    if (200..<300).contains(http.statusCode),
+                       (obj["ok"] as? Bool) == true,
+                       let exportedPath = (obj["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !exportedPath.isEmpty {
+                        self.lastExportedDiagnosticPath = exportedPath
+                        let fileName = (exportedPath as NSString).lastPathComponent
+                        self.fdaOverlayMachine.updateDiagnosticHint("诊断包已保存到桌面：\(fileName)")
+                        self.fdaOverlayView?.setExportingDiagnostics(false, hasExportedFile: true)
+                        return
+                    }
+                    if let errObj = obj["error"] as? [String: Any],
+                       let errTitle = (errObj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !errTitle.isEmpty {
+                        self.fdaOverlayMachine.updateDiagnosticHint(errTitle)
+                        self.fdaOverlayView?.setExportingDiagnostics(false, hasExportedFile: self.lastExportedDiagnosticPath != nil)
+                        return
+                    }
+                }
+                self.fdaOverlayMachine.updateDiagnosticHint("出了点问题，可点击按钮重新导出诊断")
+                self.fdaOverlayView?.setExportingDiagnostics(false, hasExportedFile: self.lastExportedDiagnosticPath != nil)
+            }
+        }.resume()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1550,6 +2255,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopFdaOverlayPolling()
         if let proc = serverProcess, proc.isRunning {
             let pid = proc.processIdentifier
             proc.terminate()
@@ -1705,7 +2411,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                     settings_url: "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension",
                     required: false,
                     granted: true,
-                    button_label: "查看用户与群组"
+                    button_label: "打开账户设置"
                 )
             ]
         )
@@ -1735,6 +2441,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         captureViewPNG(staleVC.rootView, to: outDir.appendingPathComponent("03b_step2_stale_permission_after_upgrade.png"))
 
         // Step 3 截图 A：头像 + 昵称 + 微信号 + 已连接 ✓ 默认直接进工作台（不露出内部标识或方案名词）
+        let step3WeChatApp = WeChatAppStatus(installed: true, path: "/Applications/WeChat.app", version: "4.1.15", build: "1", is_v4: true, is_4_1_10_plus: true, is_4_2_plus: false, signature_valid: true, signature_tampered: false, signature_detail: "腾讯官方正版")
+        let step3ModeSeed = KeyPreflightResponse(
+            status: "ok",
+            config_exists: true,
+            config_ready: true,
+            config_detail: "已连接微信号",
+            configured_wxid: "wxid_demo1",
+            recommended_wxid: "wxid_demo1",
+            wechat_running: true,
+            wechat_app: step3WeChatApp,
+            sip: SipStatus(sip_disabled: false, detail: "正常"),
+            lldb: LldbStatus(lldb_ready: true, detail: "ready"),
+            accounts: [],
+            external_cache_available: false,
+            external_cache_sources: []
+        )
         let step3ConnectedPf = KeyPreflightResponse(
             status: "ok",
             config_exists: true,
@@ -1744,11 +2466,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             configured_wxid: "wxid_demo1",
             configured_display_name: "主号演示",
             recommended_wxid: "wxid_demo1",
-            recommended_mode: "lldb",
-            recommended_wxkey_mode: "wxkey_41",
+            recommended_mode: KeyWizardStrategy.recommendedMode(for: step3ModeSeed).rawValue,
+            recommended_wxkey_mode: KeyWizardStrategy.recommendedWxkeyMode(for: step3ModeSeed).rawValue,
             wxkey_ready: true,
             wechat_running: true,
-            wechat_app: WeChatAppStatus(installed: true, path: "/Applications/WeChat.app", version: "4.1.15", build: "1", is_v4: true, is_4_1_10_plus: true, is_4_2_plus: false, signature_valid: true, signature_tampered: false, signature_detail: "腾讯官方正版"),
+            wechat_app: step3WeChatApp,
             sip: SipStatus(sip_disabled: false, detail: "正常"),
             lldb: LldbStatus(lldb_ready: true, detail: "ready"),
             environment: onboardingState.preflight?.environment,
@@ -1809,6 +2531,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         s3SwitchVC.rootView.frame = rootView.bounds
         s3SwitchVC.render(forceRebuildBody: true)
         captureViewPNG(s3SwitchVC.rootView, to: outDir.appendingPathComponent("04b_step3_415_20s_switch_enter_wechat.png"))
+
+        // 2.2.2 F1 就地拖拽浮层截图（授权失配态 + 30 秒兜底双按钮态）
+        let f1Machine = FdaOverlayStateMachine()
+        f1Machine.present(state: .mismatch)
+        let f1Overlay = FdaDragOverlayView(
+            frame: rootView.bounds,
+            stateMachine: f1Machine,
+            appBundleURL: AppDelegate.resolveDraggableAppBundleURL()
+        )
+        f1Overlay.syncWithStateMachine(forceLayout: true)
+        captureViewPNG(f1Overlay, to: outDir.appendingPathComponent("05a_f1_overlay_mismatch.png"))
+
+        for _ in 0..<30 {
+            _ = f1Machine.recordPollTick(currentState: .mismatch)
+        }
+        f1Overlay.syncWithStateMachine(forceLayout: true)
+        captureViewPNG(f1Overlay, to: outDir.appendingPathComponent("05b_f1_overlay_30s_fallback.png"))
 
         NSApp.terminate(nil)
     }

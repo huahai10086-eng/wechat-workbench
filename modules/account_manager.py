@@ -62,7 +62,7 @@ def _chown_file_if_needed(path: Path, owner: Optional[Tuple[int, int, str]]) -> 
     except OSError:
         pass
 
-from modules.data_paths import resolve_data_root
+from modules.data_root import resolve_unified_data_root
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEYCHAIN_SERVICE_PREFIX = "local-wechat-extractor"
@@ -118,7 +118,7 @@ def resolve_default_config_path(
     env_p = os.environ.get("WECHAT_CONFIG_PATH", "").strip()
     if env_p:
         return Path(env_p).expanduser()
-    return resolve_data_root(code_root or PROJECT_ROOT, user_home=user_home) / "config.json"
+    return resolve_unified_data_root(code_root or PROJECT_ROOT, user_home=user_home) / "config.json"
 
 
 def resolve_default_decrypted_dir(
@@ -128,7 +128,7 @@ def resolve_default_decrypted_dir(
     env_p = os.environ.get("WECHAT_DECRYPTED_DIR", "").strip()
     if env_p:
         return Path(env_p).expanduser()
-    return resolve_data_root(code_root or PROJECT_ROOT, user_home=user_home) / "decrypted"
+    return resolve_unified_data_root(code_root or PROJECT_ROOT, user_home=user_home) / "decrypted"
 
 
 def resolve_default_exports_dir(
@@ -138,7 +138,7 @@ def resolve_default_exports_dir(
     env_p = os.environ.get("WECHAT_EXPORTS_DIR", "").strip()
     if env_p:
         return Path(env_p).expanduser()
-    return resolve_data_root(code_root or PROJECT_ROOT, user_home=user_home) / "exports"
+    return resolve_unified_data_root(code_root or PROJECT_ROOT, user_home=user_home) / "exports"
 
 
 def _encode_secret_bundle(bundle: Dict[str, Any]) -> str:
@@ -387,7 +387,7 @@ class InMemoryKeychainBackend:
             return (svc, wxid) in self._items
 
 
-def probe_self_profile_from_decrypted(decrypted_dir: Path, wxid: str) -> Dict[str, str]:
+def probe_self_profile_from_decrypted(decrypted_dir: Path, wxid: str, *, immutable: bool = False) -> Dict[str, str]:
     """纯只读从已解密的 contact.db 与分片时间戳探测本账号昵称、微信号(alias)、头像和最后同步时间。"""
     dec_dir = Path(decrypted_dir)
     out = {"nickname": "", "alias": "", "avatar_url": "", "last_sync_at": ""}
@@ -418,7 +418,8 @@ def probe_self_profile_from_decrypted(decrypted_dir: Path, wxid: str) -> Dict[st
 
     conn: Optional[sqlite3.Connection] = None
     try:
-        conn = sqlite3.connect(contact_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=3.0)
+        mode = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+        conn = sqlite3.connect(contact_db.resolve().as_uri() + mode, uri=True, timeout=3.0)
         conn.execute("PRAGMA query_only = ON")
         placeholders = ",".join("?" for _ in candidates)
         for table_name in ("contact", "stranger"):
@@ -620,7 +621,7 @@ class AccountManager:
         accounts_map: Dict[str, Dict[str, Any]] = {}
 
         if legacy_wxid:
-            probed = probe_self_profile_from_decrypted(self.base_decrypted_dir, legacy_wxid)
+            probed = probe_self_profile_from_decrypted(self.base_decrypted_dir, legacy_wxid, immutable=self.read_only)
             nickname = probed["nickname"] or "账号1"
             acct_entry: Dict[str, Any] = {
                 "wxid": legacy_wxid,
@@ -1058,8 +1059,8 @@ class AccountManager:
             raise KeyError(f"账号标识 {query!r} 匹配到多个账号，请指定准确的 wxid: {', '.join(names)}")
         return dict(matched[0])
 
-    def switch_account(self, account_query: str) -> Dict[str, Any]:
-        """切换当前激活账号并持久化到 config.json。"""
+    def switch_account(self, account_query: str, manual: bool = True) -> Dict[str, Any]:
+        """切换当前激活账号并持久化到 config.json（用户手动切换时标记 userSelectedAccount=True）。"""
         if self.read_only:
             raise PermissionError("只读模式下不允许切换持久化当前账号")
         with self._get_config_lock(self.config_path):
@@ -1069,15 +1070,120 @@ class AccountManager:
             if not target_wxid or target_wxid not in (state.get("accounts") or {}):
                 raise KeyError(f"账号不存在: {account_query}")
             state["currentAccount"] = target_wxid
+            if manual:
+                state["userSelectedAccount"] = True
+                state["pinned"] = True
             self._sync_top_level_compat_fields(state)
             self._write_raw_config_atomic(state, create_backup_if_legacy=False)
             return self.get_account_public(target_wxid, _preloaded_state=state)
+
+    def is_account_user_selected(self) -> bool:
+        """返回用户是否曾手动明确选择过当前显示账号。"""
+        state = self.load_state(persist_migration=False)
+        return bool(state.get("pinned") or state.get("userSelectedAccount"))
+
+    def follow_logged_in_account_if_unselected(self, logged_in_wxid: str) -> Dict[str, Any]:
+        """账号自动跟随自愈：
+        当用户尚未手动明确选过账号（`userSelectedAccount == False`）时，若微信当前登录的号已在工作台保存过有效钥匙，
+        默认将当前账号跟随至微信当前登录号。
+        红线护栏：绝不静默启动临时微信、绝不关闭正在运行的微信、未配置钥匙的账号绝不后台自动取钥匙。
+        """
+        state = self.load_state(persist_migration=not self.read_only)
+        cur = self.resolve_current_account_wxid(state)
+        clean_logged = str(logged_in_wxid or "").strip()
+        if state.get("pinned") or state.get("userSelectedAccount"):
+            return {
+                "followed": False,
+                "reason": "user_explicitly_selected",
+                "current_account": cur,
+                "logged_in_wxid": clean_logged,
+            }
+        if not clean_logged:
+            return {
+                "followed": False,
+                "reason": "no_logged_in_wechat",
+                "current_account": cur,
+                "logged_in_wxid": "",
+            }
+
+        accounts: Dict[str, Dict[str, Any]] = state.get("accounts") or {}
+        matched_wxid = ""
+        if clean_logged in accounts:
+            matched_wxid = clean_logged
+        else:
+            base_target = extract_base_wxid(clean_logged)
+            for k, rec in accounts.items():
+                if str(rec.get("baseWxid") or extract_base_wxid(k)) == base_target:
+                    matched_wxid = k
+                    break
+
+        if not matched_wxid:
+            return {
+                "followed": False,
+                "reason": "logged_in_account_not_configured",
+                "current_account": cur,
+                "logged_in_wxid": clean_logged,
+            }
+
+        sec_info = self.resolve_account_secret(matched_wxid, _preloaded_state=state)
+        if not sec_info.get("key_saved"):
+            return {
+                "followed": False,
+                "reason": "logged_in_account_missing_key",
+                "current_account": cur,
+                "logged_in_wxid": matched_wxid,
+            }
+
+        if cur == matched_wxid:
+            return {
+                "followed": False,
+                "reason": "already_following",
+                "current_account": cur,
+                "logged_in_wxid": matched_wxid,
+            }
+
+        if self.read_only:
+            return {
+                "followed": False,
+                "reason": "read_only_manager",
+                "current_account": cur,
+                "logged_in_wxid": matched_wxid,
+            }
+
+        with self._get_config_lock(self.config_path):
+            fresh_state = self.ensure_migrated()
+            if fresh_state.get("pinned") or fresh_state.get("userSelectedAccount"):
+                return {
+                    "followed": False,
+                    "reason": "user_explicitly_selected",
+                    "current_account": self.resolve_current_account_wxid(fresh_state),
+                    "logged_in_wxid": matched_wxid,
+                }
+            prev_cur = self.resolve_current_account_wxid(fresh_state)
+            if matched_wxid not in fresh_state.get("accounts", {}):
+                return {
+                    "followed": False,
+                    "reason": "logged_in_account_not_configured",
+                    "current_account": prev_cur,
+                    "logged_in_wxid": matched_wxid,
+                }
+            fresh_state["currentAccount"] = matched_wxid
+            fresh_state["userSelectedAccount"] = False
+            self._sync_top_level_compat_fields(fresh_state)
+            self._write_raw_config_atomic(fresh_state, create_backup_if_legacy=False)
+            return {
+                "followed": True,
+                "reason": "auto_followed_logged_in",
+                "previous_account": prev_cur,
+                "current_account": matched_wxid,
+                "logged_in_wxid": matched_wxid,
+            }
 
     def _format_public_account(self, rec: Dict[str, Any], current_wxid: str) -> Dict[str, Any]:
         wxid = str(rec.get("wxid") or "").strip()
         dec_dir = Path(rec.get("decryptedDir") or self.base_decrypted_dir)
         exp_dir = Path(rec.get("exportsDir") or self.base_exports_dir)
-        probed = probe_self_profile_from_decrypted(dec_dir, wxid) if wxid else {
+        probed = probe_self_profile_from_decrypted(dec_dir, wxid, immutable=self.read_only) if wxid else {
             "nickname": "",
             "avatar_url": "",
             "last_sync_at": "",
@@ -1165,6 +1271,7 @@ class AccountManager:
         # 保持“账号1 / 当前账号”稳定清晰排序：按 label 序号与创建顺序排列
         return {
             "current_account": cur,
+            "user_selected_account": bool(state.get("userSelectedAccount", False)),
             "accounts": items,
             "count": len(items),
             "keychain_available": self.keychain.is_available(),

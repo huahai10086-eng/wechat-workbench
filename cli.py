@@ -30,7 +30,11 @@ from modules.sync_engine import SyncEngine
 from modules.crm_profiler import CRMProfiler
 from modules.group_intel import GroupIntel
 from modules.knowledge_extractor import KnowledgeExtractor
-from modules.key_manager import preflight_check, restore_official_wechat_bundle, setup_key_and_sync
+from modules.key_manager import preflight_check, probe_fda_state, restore_official_wechat_bundle, setup_key_and_sync
+from modules.data_root import heal_data_root, resolve_unified_data_root
+from modules.diagnostic_exporter import export_diagnostic_bundle
+from modules.health_service import FDA_ERROR_CODES, build_health_object
+from modules.user_messages import explain
 from vendor.wcdb_key_tool.wcdb_key_tool_macos import CaptureTimeoutError
 from modules.mcp_server import WeChatMCPServer
 
@@ -125,24 +129,55 @@ def cmd_status(args):
 
 def cmd_sync(args):
     acct_arg = getattr(args, "account", "") or ""
+    explicit_root = getattr(args, "data_root", "") or ""
+    as_json = bool(getattr(args, "json", False))
+
+    if explicit_root:
+        target_cfg = resolve_unified_data_root(explicit_data_root=explicit_root) / "config.json"
+    else:
+        target_cfg = resolve_default_config_path()
+
+    if not target_cfg.exists() and not explicit_root:
+        healed = heal_data_root()
+        if healed.get("healed"):
+            target_cfg = Path(healed["config_path"])
+
+    def _emit_sync_error(code: str) -> None:
+        info = explain(code)
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "status": "error",
+                        **info,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(f"[-] {info['title']}", file=sys.stderr)
+        raise SystemExit(1)
+
     try:
-        engine = SyncEngine(CONFIG_FILE, account=acct_arg or None)
+        engine = SyncEngine(target_cfg, account=acct_arg or None)
+        if not engine.db_root.is_dir():
+            raise FileNotFoundError(engine.db_root)
         res = engine.sync(force=args.force)
     except FileNotFoundError:
-        print(
-            f"[-] 尚未找到已连接的微信配置文件（{CONFIG_FILE}），请先打开配置向导连接你的微信号。",
-            file=sys.stderr,
-        )
-        raise SystemExit(1)
-    except PermissionError as exc:
-        print(
-            f"[-] 系统磁盘访问权限未生效（{exc}）：若刚换了新版本，请前往「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，先在列表里删掉旧的“微信数据工作台”再把新的拖进去并打开开关。",
-            file=sys.stderr,
-        )
-        raise SystemExit(1)
+        _emit_sync_error("DATA_ROOT_NOT_FOUND")
+    except PermissionError:
+        _emit_sync_error(FDA_ERROR_CODES.get(probe_fda_state(), "FDA_DENIED"))
     except (RuntimeError, ValueError, KeyError) as exc:
-        print(f"[-] {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        msg = str(exc)
+        if "密钥" in msg or "钥匙" in msg:
+            _emit_sync_error("KEY_ABSENT")
+        _emit_sync_error("SYNC_FAILED")
+
+    if as_json:
+        print(json.dumps({"status": "ok" if not res["errors"] else "partial", "result": res}, ensure_ascii=False))
+        if res["errors"]:
+            raise SystemExit(1)
+        return
 
     print(f"[*] 同步执行完毕 (账号: {res.get('account', '')}, 耗时: {res['duration_ms']} ms)")
     if res["has_updates"]:
@@ -415,6 +450,89 @@ def cmd_key_restore_wechat(args):
         sys.exit(1)
 
 
+def cmd_health(args):
+    explicit_root = getattr(args, "data_root", "") or ""
+    target_cfg = (
+        resolve_unified_data_root(explicit_data_root=explicit_root) / "config.json"
+        if explicit_root
+        else resolve_default_config_path()
+    )
+    port_arg = getattr(args, "port", 0) or None
+    health = build_health_object(
+        config_path=target_cfg,
+        service_port=port_arg,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(health, ensure_ascii=False, indent=2))
+        return
+    summary = health["summary"]
+    print(f"[{summary['state'].upper()}] {summary['title']}")
+    for name in ("wechat", "key", "permissions", "service", "sync", "signing"):
+        dim = health[name]
+        print(f"  - [{dim['state']}] {dim['title']} ({dim['checked_at']})")
+
+
+def cmd_switch_account(args):
+    target_wxid = str(getattr(args, "wxid", "") or "").strip()
+    as_json = bool(getattr(args, "json", False))
+    explicit_root = getattr(args, "data_root", "") or ""
+    target_cfg = (
+        resolve_unified_data_root(explicit_data_root=explicit_root) / "config.json"
+        if explicit_root
+        else resolve_default_config_path()
+    )
+    try:
+        mgr = AccountManager(
+            config_path=target_cfg,
+            base_decrypted_dir=target_cfg.parent / "decrypted",
+            base_exports_dir=target_cfg.parent / "exports",
+            read_only=False,
+        )
+        switched = mgr.switch_account(target_wxid, manual=True)
+        if as_json:
+            print(json.dumps({"status": "ok", "account": switched}, ensure_ascii=False))
+        else:
+            print(f"[+] 已切换当前查看账号为: {switched.get('display_name', target_wxid)}")
+    except Exception as exc:
+        info = explain("ACCOUNT_MISMATCH", {})
+        if as_json:
+            print(json.dumps({"status": "error", "code": "SWITCH_FAILED", "error": str(exc), **info}, ensure_ascii=False))
+        else:
+            print(f"[-] 切换账号未成功：{exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+def cmd_heal_data_root(args):
+    res = heal_data_root()
+    if getattr(args, "json", False):
+        print(json.dumps({"status": "ok" if res.get("healed") else "not_found", **res}, ensure_ascii=False))
+    else:
+        if res.get("healed"):
+            print(f"[+] 数据路径已自动找回: {res.get('data_root')}")
+        else:
+            print("[-] 未找到可恢复的历史数据目录", file=sys.stderr)
+            raise SystemExit(1)
+
+
+def cmd_export_diagnostics(args):
+    out_dir_raw = str(getattr(args, "out_dir", "") or "").strip()
+    explicit_root = str(getattr(args, "data_root", "") or "").strip()
+    target_cfg = (
+        resolve_unified_data_root(explicit_data_root=explicit_root) / "config.json"
+        if explicit_root
+        else resolve_default_config_path()
+    )
+    out_dir_path = Path(out_dir_raw).expanduser() if out_dir_raw else None
+    res = export_diagnostic_bundle(
+        out_dir=out_dir_path,
+        config_path=target_cfg,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(res, ensure_ascii=False))
+    else:
+        print(f"[+] 已导出脱敏诊断包（不含钥匙与聊天正文）: {res['zip_path']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="微信本地数据自主提取与商业智能中枢 (Local WeChat Extractor)")
     subparsers = parser.add_subparsers(dest="command", help="子命令")
@@ -423,6 +541,9 @@ def main():
 
     p_sync = subparsers.add_parser("sync", help="执行毫秒级增量同步")
     p_sync.add_argument("--force", action="store_true", help="强制重新解密全部数据库")
+    p_sync.add_argument("--account", type=str, default="", help="指定同步账号 wxid 或标签")
+    p_sync.add_argument("--data-root", type=str, default="", help="显式指定数据根目录")
+    p_sync.add_argument("--json", action="store_true", help="输出标准 JSON 格式")
 
     subparsers.add_parser("decrypt", help="全量重新解密全部数据库")
 
@@ -470,6 +591,24 @@ def main():
     p_kres = subparsers.add_parser("key-restore-wechat", help="从官方备份立即还原 WeChat.app 正版签名并校验 TeamIdentifier=5A4RE8SF68")
     p_kres.add_argument("--json", action="store_true", help="输出标准 JSON 格式结果")
 
+    p_hlth = subparsers.add_parser("health", help="输出统一健康状态对象与顶部状态条（纯只读）")
+    p_hlth.add_argument("--data-root", type=str, default="", help="显式指定数据根目录")
+    p_hlth.add_argument("--port", type=int, default=0, help="当前桌面端服务端口")
+    p_hlth.add_argument("--json", action="store_true", help="输出标准 JSON 格式")
+
+    p_sw = subparsers.add_parser("switch-account", help="切换工作台当前查看的微信账号（不触碰微信客户端）")
+    p_sw.add_argument("--wxid", type=str, required=True, help="目标账号 wxid 或名称")
+    p_sw.add_argument("--data-root", type=str, default="", help="显式指定数据根目录")
+    p_sw.add_argument("--json", action="store_true", help="输出标准 JSON 格式")
+
+    p_heal = subparsers.add_parser("heal-data-root", help="按三处候选自动找回数据根目录并保存路径")
+    p_heal.add_argument("--json", action="store_true", help="输出标准 JSON 格式")
+
+    p_diag = subparsers.add_parser("export-diagnostics", help="一键导出脱敏排障诊断包（不含钥匙与聊天正文）")
+    p_diag.add_argument("--out-dir", type=str, default="", help="指定诊断压缩包输出目录（默认桌面）")
+    p_diag.add_argument("--data-root", type=str, default="", help="显式指定数据根目录")
+    p_diag.add_argument("--json", action="store_true", help="输出标准 JSON 格式")
+
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
@@ -489,6 +628,10 @@ def main():
         "key-check": cmd_key_check,
         "key-setup": cmd_key_setup,
         "key-restore-wechat": cmd_key_restore_wechat,
+        "health": cmd_health,
+        "switch-account": cmd_switch_account,
+        "heal-data-root": cmd_heal_data_root,
+        "export-diagnostics": cmd_export_diagnostics,
     }
 
     cmd_map[args.command](args)

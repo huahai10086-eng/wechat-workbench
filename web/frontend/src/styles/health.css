@@ -1,0 +1,538 @@
+/* ==========================================================================
+   顶部体检条 · F1 三态卡 · F2 黄条
+   克制：一条发丝线 + 半透明玻璃底；颜色只用在小图标和极淡的底色上
+   ========================================================================== */
+
+:root,
+html[data-theme="light"] {
+  --hb-ok: #18a058;
+  --hb-ok-soft: rgba(24, 160, 88, 0.1);
+  --hb-warn: #c27803;
+  --hb-warn-soft: rgba(217, 140, 6, 0.11);
+  --hb-warn-band: linear-gradient(180deg, rgba(253, 246, 228, 0.96), rgba(252, 243, 220, 0.96));
+  --hb-error: #d93d42;
+  --hb-error-soft: rgba(229, 72, 77, 0.095);
+  --hb-unknown: #8a909e;
+  --hb-unknown-soft: rgba(138, 144, 158, 0.12);
+  --hb-strip-bg: rgba(246, 247, 249, 0.82);
+}
+
+html[data-theme="dark"] {
+  --hb-ok: #3ecf7e;
+  --hb-ok-soft: rgba(62, 207, 126, 0.12);
+  --hb-warn: #f2b33d;
+  --hb-warn-soft: rgba(242, 179, 61, 0.13);
+  --hb-warn-band: linear-gradient(180deg, rgba(58, 46, 22, 0.92), rgba(50, 40, 20, 0.92));
+  --hb-error: #f6787c;
+  --hb-error-soft: rgba(246, 120, 124, 0.13);
+  --hb-unknown: #7d8594;
+  --hb-unknown-soft: rgba(125, 133, 148, 0.16);
+  --hb-strip-bg: rgba(24, 26, 30, 0.82);
+}
+
+/* 外壳：上面体检条，下面四栏工作台 */
+.workbench-shell.has-health {
+  flex-direction: column;
+}
+
+.workbench-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  width: 100%;
+}
+
+.hb-root {
+  position: relative;
+  z-index: 60;
+  flex: 0 0 auto;
+  font-family: var(--font-sans);
+}
+
+.hb-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  background: var(--hb-strip-bg);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.hb-strip.is-collapsed {
+  height: 30px;
+}
+
+/* —— 收起态：一行总述 —— */
+.hb-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.hb-summary:hover {
+  background: var(--bg-sidebar-hover);
+  color: var(--text-primary);
+}
+
+.hb-summary:focus-visible,
+.hb-chip:focus-visible,
+.hb-collapse:focus-visible,
+.hb-btn:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
+}
+
+.hb-summary-title {
+  font-variant-numeric: tabular-nums;
+}
+
+.hb-chevron {
+  opacity: 0;
+  transform: translateY(-1px);
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+
+.hb-summary:hover .hb-chevron {
+  opacity: 0.7;
+}
+
+.hb-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--hb-unknown);
+}
+
+.hb-dot-ok {
+  background: var(--hb-ok);
+  box-shadow: 0 0 0 3px var(--hb-ok-soft);
+}
+
+.hb-dot-warn {
+  background: var(--hb-warn);
+  box-shadow: 0 0 0 3px var(--hb-warn-soft);
+}
+
+.hb-dot-error {
+  background: var(--hb-error);
+  box-shadow: 0 0 0 3px var(--hb-error-soft);
+}
+
+.hb-dot-unknown {
+  animation: hb-breathe 1.6s ease-in-out infinite;
+}
+
+/* —— 展开态：六维小签 —— */
+.hb-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  padding-right: 20px;
+}
+
+.hb-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.hb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.hb-chip:hover {
+  background: var(--bg-sidebar-hover);
+  color: var(--text-primary);
+}
+
+.hb-chip.is-open {
+  background: var(--bg-card);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-xs);
+  color: var(--text-primary);
+}
+
+.hb-chip-error {
+  background: var(--hb-error-soft);
+  color: var(--text-primary);
+}
+
+.hb-chip-warn {
+  background: var(--hb-warn-soft);
+  color: var(--text-primary);
+}
+
+.hb-chip-error:hover {
+  background: color-mix(in srgb, var(--hb-error) 16%, transparent);
+}
+
+.hb-chip-warn:hover {
+  background: color-mix(in srgb, var(--hb-warn) 18%, transparent);
+}
+
+.hb-chip-label {
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
+}
+
+.hb-chip-text {
+  color: inherit;
+}
+
+.hb-chip-time {
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.hb-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.hb-icon {
+  flex: 0 0 auto;
+}
+
+.hb-icon-ok {
+  color: var(--hb-ok);
+}
+
+.hb-icon-warn {
+  color: var(--hb-warn);
+}
+
+.hb-icon-error {
+  color: var(--hb-error);
+}
+
+.hb-icon-unknown {
+  color: var(--hb-unknown);
+}
+
+.hb-collapse {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.hb-collapse:hover {
+  background: var(--bg-sidebar-hover);
+  color: var(--text-primary);
+}
+
+/* —— 修复进度 —— */
+.hb-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.hb-indeterminate {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+}
+
+.hb-indeterminate::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 32%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: hb-slide 1.25s var(--ease-standard) infinite;
+}
+
+.hb-spin {
+  animation: hb-spin 0.9s linear infinite;
+}
+
+/* —— 详情卡 —— */
+.hb-card-wrap {
+  position: absolute;
+  top: 40px;
+  z-index: 80;
+  transform-origin: top left;
+}
+
+.hb-card {
+  width: 360px;
+  max-width: calc(100vw - 24px);
+  padding: 14px 16px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+}
+
+.hb-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.hb-card-head .hb-icon {
+  margin-top: 1px;
+}
+
+.hb-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.005em;
+}
+
+.hb-card-chip {
+  display: inline-flex;
+  align-items: center;
+  margin: 8px 0 0 24px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  background: var(--hb-error-soft);
+  color: var(--hb-error);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.hb-card-line {
+  margin: 6px 0 0 24px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.hb-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px 0 0 24px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.hb-sep {
+  opacity: 0.6;
+}
+
+.hb-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0 24px;
+}
+
+/* —— 按钮 —— */
+.hb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
+}
+
+.hb-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+}
+
+.hb-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.hb-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.hb-btn-primary {
+  background: var(--text-primary);
+  border-color: transparent;
+  color: var(--bg-card);
+}
+
+.hb-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 86%, var(--bg-card));
+  border-color: transparent;
+}
+
+.hb-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.hb-btn-ghost:hover:not(:disabled) {
+  background: var(--bg-sidebar-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+/* —— F2 黄条 —— */
+.hb-f2 {
+  overflow: hidden;
+  background: var(--hb-warn-band);
+  border-bottom: 1px solid color-mix(in srgb, var(--hb-warn) 22%, transparent);
+}
+
+.hb-f2-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px 6px 14px;
+}
+
+.hb-f2-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-f2-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.hb-f2 .hb-btn {
+  height: 26px;
+}
+
+/* —— 全局轻提示里的动作按钮（错误 actions） —— */
+.wx-toast.has-actions {
+  pointer-events: auto;
+  padding: 6px 6px 6px 16px;
+}
+
+.wx-toast-actions {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 4px;
+}
+
+.wx-toast .hb-btn {
+  height: 26px;
+  background: color-mix(in srgb, var(--bg-card) 16%, transparent);
+  border-color: transparent;
+  color: var(--bg-card);
+  border-radius: var(--radius-pill);
+}
+
+.wx-toast .hb-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bg-card) 26%, transparent);
+  border-color: transparent;
+}
+
+/* —— 设置页：诊断 —— */
+.hb-settings-diag {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+@keyframes hb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes hb-slide {
+  0% {
+    left: -32%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+@keyframes hb-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}

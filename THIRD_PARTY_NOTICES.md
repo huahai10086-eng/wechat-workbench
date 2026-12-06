@@ -130,4 +130,4 @@ SOFTWARE.
 
 ## 前端 npm 运行时依赖说明
 
-`web/frontend/package.json` 与 `web/frontend/package-lock.json` 所声明的前端依赖在开发者本地通过 npm 安装构建，主要包括 `react` / `react-dom`（MIT）、`@radix-ui/*`（MIT）、`lucide-react`（ISC / MIT）、`cmdk`（MIT）、`motion`（MIT）、`react-resizable-panels`（MIT）、`react-virtuoso`（MIT）及 `echarts`（Apache License 2.0）。分发编译后的独立应用包时，请一并保留各依赖包对应的版权声明。
+`web/frontend/package.json` 与 `web/frontend/package-lock.json` 所声明的前端依赖在开发者本地通过 npm 安装构建，主要包括 `react` / `react-dom`（MIT）、`@radix-ui/*`（MIT）、`lucide-react`（ISC / MIT）、`cmdk`（MIT）、`motion`（MIT）、`react-resizable-panels`（MIT）、`react-virtuoso`（MIT）及 `echarts`（Apache License 2.0）。随仓库分发的前端静态资源附带依赖版权、许可正文及 NOTICE。见 [前端第三方许可](THIRD_PARTY_FRONTEND_LICENSES.txt)。

@@ -11,7 +11,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { apiGet, apiPost } from '../../api/client';
+import { apiGet, apiPost, errorTitle } from '../../api/client';
+import { isSafeUserText } from '../../api/errors';
 import { useWorkbench } from '../../context/WorkbenchContext';
 import type { AccountsPreflightResponse, DiscoveredLocalAccount, SessionItem, StatusResponse } from '../../types/api';
 import { Avatar } from '../ui/Avatar';
@@ -165,7 +166,7 @@ export const KeySetupWizardModal: React.FC = () => {
             stopPolling();
             setBusy(false);
             setStagePhase('error');
-            setStageMessage(sanitizeWizardMessage(st.error || st.message) || '连接未完成，请再试一次');
+            setStageMessage((isSafeUserText(st.error) ? sanitizeWizardMessage(st.error) : isSafeUserText(st.message) ? sanitizeWizardMessage(st.message) : '') || '连接未完成，请再试一次');
             return;
           }
 
@@ -175,7 +176,7 @@ export const KeySetupWizardModal: React.FC = () => {
           stopPolling();
           setBusy(false);
           setStagePhase('error');
-          setStageMessage(err instanceof Error ? err.message : '轮询向导进度异常');
+          setStageMessage(errorTitle(err, '暂时读不到进度，再试一次'));
         }
       }, 900);
     },
@@ -275,7 +276,7 @@ export const KeySetupWizardModal: React.FC = () => {
     } catch (err) {
       setBusy(false);
       setStagePhase('error');
-      setStageMessage(sanitizeWizardMessage(err instanceof Error ? err.message : '') || '连接未成功，请重试');
+      setStageMessage(errorTitle(err, '连接没成功，再试一次'));
     }
   };
 

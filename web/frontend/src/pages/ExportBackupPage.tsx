@@ -39,6 +39,7 @@ export const ExportBackupPage: React.FC = () => {
     sessions,
     refreshSettings,
     showToast,
+    showError,
   } = useWorkbench();
 
   const candidateSessions = useMemo(
@@ -115,7 +116,7 @@ export const ExportBackupPage: React.FC = () => {
       showToast(`成功导出 ${res.count} 个文件至 exports/ 目录`);
       await loadBackupState();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '批量导出失败');
+      showError(err, '批量导出失败');
     } finally {
       setExporting(false);
     }
@@ -140,7 +141,7 @@ export const ExportBackupPage: React.FC = () => {
       await refreshSettings();
       showToast('已创建定时自动导出任务');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '保存任务失败');
+      showError(err, '保存任务失败');
     }
   };
 
@@ -155,7 +156,7 @@ export const ExportBackupPage: React.FC = () => {
       await refreshSettings();
       await loadBackupState();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '执行任务失败');
+      showError(err, '执行任务失败');
     }
   };
 
@@ -175,7 +176,7 @@ export const ExportBackupPage: React.FC = () => {
       showToast(`只读一致性快照备份完成：${res.backup?.file_name || ''}`);
       await loadBackupState();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '创建快照备份失败');
+      showError(err, '创建快照备份失败');
     } finally {
       setCreatingBackup(false);
     }
