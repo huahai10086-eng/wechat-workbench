@@ -134,7 +134,7 @@ def _mcp_health(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     """Use the health contract's public fields and redact machine and account identifiers."""
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     result = {
-        "version": _health_text(snapshot.get("version")) or "2.2.2",
+        "version": _health_text(snapshot.get("version")) or "2.2.3",
         "data_root": _health_text(snapshot.get("data_root")),
     }
     for dimension, defaults in _HEALTH_FIELDS.items():

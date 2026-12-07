@@ -101,7 +101,7 @@ cp "${REPO_ROOT}/vendor/wxkey/__init__.py" \
 if [[ -d "${REPO_ROOT}/lib/zstandard" ]]; then
   cp -R "${REPO_ROOT}/lib/zstandard"* "${CORE_DST}/lib/"
 elif [[ "${WECHAT_SKIP_PIP_BUNDLE:-0}" != "1" ]] && /usr/bin/python3 -m pip --version >/dev/null 2>&1; then
-  /usr/bin/python3 -m pip install --quiet --disable-pip-version-check --target "${CORE_DST}/lib" "zstandard>=0.23.0,<1.0.0" || true
+  /usr/bin/python3 -m pip install --quiet --disable-pip-version-check --no-compile --target "${CORE_DST}/lib" "zstandard>=0.23.0,<1.0.0" || true
 fi
 
 cp "${REPO_ROOT}/web/server.py" "${CORE_DST}/web/server.py"
@@ -129,7 +129,7 @@ if [[ -e "${CORE_DST}/config.json" || -e "${CORE_DST}/decrypted" || -e "${CORE_D
 fi
 
 cat > "${CORE_DST}/.bundled_app_runtime" <<'JSON'
-{"version": "2.2.2", "build": "6"}
+{"version": "2.2.3", "build": "7"}
 JSON
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
@@ -148,9 +148,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.2</string>
+    <string>2.2.3</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>7</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>

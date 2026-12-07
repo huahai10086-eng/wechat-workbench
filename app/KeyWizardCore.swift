@@ -711,6 +711,34 @@ public final class KeyWizardStateMachine {
     public private(set) var activeShadowPid: Int?
     public private(set) var activeShadowAppPath: String?
     public private(set) var totalCountdownSeconds: Int = 300
+    /// 进入「准备临时微信」阶段的时间（复制应用 + 克隆数据目录，官方微信此时已被关闭）。
+    public private(set) var preparingStartedAt: Double?
+    /// F6：程序已尝试把临时微信拉到最前，1.5 秒后仍未成为活动窗口 → 界面兜底提示按 ⌘Tab。
+    public private(set) var shadowActivationMissed: Bool = false
+
+    /// 准备阶段超过这个秒数仍没出现临时微信窗口，界面改说实话：比平时慢、官方微信结束后会自动重开。
+    public static let preparingSlowThresholdSeconds: Double = 20.0
+    /// F6 规范：激活后 1.5 秒仍未到最前即提示 ⌘Tab。
+    public static let shadowActivationCheckDelay: Double = 1.5
+
+    public func preparingElapsedSeconds(nowEpoch: Double = Date().timeIntervalSince1970) -> Int {
+        guard case .preparingShadowWxkey = stage, let started = preparingStartedAt else { return 0 }
+        return max(0, Int(nowEpoch - started))
+    }
+
+    public func isPreparingSlow(nowEpoch: Double = Date().timeIntervalSince1970) -> Bool {
+        guard case .preparingShadowWxkey = stage, let started = preparingStartedAt else { return false }
+        return (nowEpoch - started) >= Self.preparingSlowThresholdSeconds
+    }
+
+    /// F6：记录一次「拉到最前」的结果；成功或换了新进程即清除提示。
+    public func markShadowActivationResult(isActive: Bool) {
+        guard case .waitingRelogin = stage else {
+            shadowActivationMissed = false
+            return
+        }
+        shadowActivationMissed = !isActive
+    }
 
     public init(initialMode: KeyFetchMode = .wxkey) {
         self.stage = .ready(recommendedMode: initialMode)
@@ -770,6 +798,8 @@ public final class KeyWizardStateMachine {
         self.has415AutoOpenTimedOut = false
         self.activeShadowPid = nil
         self.activeShadowAppPath = nil
+        self.shadowActivationMissed = false
+        self.preparingStartedAt = mode.isWxkeyFamily ? Date().timeIntervalSince1970 : nil
         switch mode {
         case .wxkey42:
             self.activeWxkeyProfile = "wxkey_42"
@@ -828,6 +858,7 @@ public final class KeyWizardStateMachine {
             let started = event.waiting_started_epoch ?? waitingReloginStartedAt ?? event.timestamp ?? min(nowEpoch, inferredStart)
             self.waitingReloginStartedAt = started
             if let spid = event.shadow_pid, spid > 0 {
+                if spid != self.activeShadowPid { self.shadowActivationMissed = false }
                 self.activeShadowPid = spid
             }
             if let spath = event.shadow_app_path, !spath.isEmpty {
@@ -2034,7 +2065,7 @@ public struct WorkbenchEnvState: Codable, Equatable {
 /// 负责在 App 启动及端口/目录变更时写入 `~/Library/Application Support/微信数据工作台/env.json`。
 /// 契约第六节第 3 条：`{data_root, port, version, signing:{team_id, cdhash, changed_since_last_run}, written_at}`。
 public final class WorkbenchEnvStore {
-    public static let defaultVersion = "2.2.2"
+    public static let defaultVersion = "2.2.3"
 
     private struct PreviousSigningBaseline {
         let teamId: String

@@ -28,6 +28,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from vendor.wcdb_key_tool import wcdb_key_tool_macos as wcdb_tool
 from vendor.wxkey.shadow_workspace import (
+    ShadowPrepareTimeout,
     WxkeyShadowStateMachine,
     default_cmd_runner,
     default_shadow_root,
@@ -193,6 +194,34 @@ def _write_status_safe(
         os.replace(tmp, target)
         os.chmod(target, 0o600)
     except OSError:
+        return
+    _append_wizard_history(target.parent / "keywizard-status.json", payload)
+
+
+_HISTORY_DROP_KEYS = ("decryptKey", "dbSaltKeys", "manual_key_hex", "primary_key", "salt_keys")
+
+
+def _append_wizard_history(hist_file: Path, payload: Dict[str, Any]) -> None:
+    """把影子流程各阶段（复制应用 / 克隆数据 / 等进入微信 / 清理）也追加进诊断轨迹 keywizard-status.json，
+    否则诊断包里只看得到 preparing 和最终 error，看不出卡在哪一步。只写阶段名与数字字段，不含任何密钥。"""
+    try:
+        hist_obj: Dict[str, Any] = {"events": []}
+        if hist_file.is_file():
+            try:
+                old = json.loads(hist_file.read_text(encoding="utf-8"))
+                if isinstance(old, dict) and isinstance(old.get("events"), list):
+                    hist_obj["events"] = list(old["events"])[-59:]
+            except (OSError, ValueError):
+                hist_obj["events"] = []
+        safe_ev = {k: v for k, v in payload.items() if k not in _HISTORY_DROP_KEYS}
+        hist_obj["events"].append(safe_ev)
+        hist_obj["latest"] = safe_ev
+        hist_obj["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        tmp = hist_file.with_name(f".{hist_file.name}.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(hist_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, hist_file)
+    except OSError:
         pass
 
 
@@ -272,6 +301,8 @@ def execute_wxkey_capture(
         except Exception:
             pass
 
+    flow_started = time.monotonic()
+
     def _phase_hook(state_name: str, msg: str) -> None:
         phase_map = {
             "staging_shadow_app": "staging_shadow",
@@ -280,7 +311,12 @@ def execute_wxkey_capture(
         }
         mapped = phase_map.get(state_name)
         if mapped:
-            _write_status_safe(status_file, mapped, msg, {"wxkey_profile": profile_name})
+            _write_status_safe(
+                status_file,
+                mapped,
+                msg,
+                {"wxkey_profile": profile_name, "elapsed_seconds": round(time.monotonic() - flow_started, 1)},
+            )
 
     machine = WxkeyShadowStateMachine(
         source_app_path=Path(wechat_app_path),
@@ -563,6 +599,15 @@ def _cli_main() -> int:
             pass
         print(f"[wxkey-subprocess] timeout: {exc}", file=sys.stderr)
         return 2
+    except ShadowPrepareTimeout as exc:
+        err_payload = {"status": "error", "error_code": "SHADOW_PREPARE_TIMEOUT", "error": str(exc)}
+        try:
+            with os.fdopen(args.result_fd, "w", encoding="utf-8") as out_fh:
+                out_fh.write(json.dumps(err_payload, ensure_ascii=False))
+        except OSError:
+            pass
+        print(f"[wxkey-subprocess] shadow prepare timeout: {exc}", file=sys.stderr)
+        return 1
     except PermissionError as exc:
         err_payload = {"status": "error", "error_code": "PERMISSION_DENIED", "error": str(exc)}
         try:

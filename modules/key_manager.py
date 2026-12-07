@@ -54,6 +54,7 @@ from modules.media_decoder import MediaDecoder
 from modules.sync_engine import SyncEngine
 from vendor.wcdb_key_tool import wcdb_key_tool_macos as wcdb_tool
 from vendor.wxkey.kvcomm_image import derive_image_keys_via_kvcomm
+from vendor.wxkey.shadow_workspace import ShadowPrepareTimeout
 from vendor.wxkey.wxkey_subprocess import execute_wxkey_capture
 
 OFFICIAL_WECHAT_IDENTIFIER = "com.tencent.xinWeChat"
@@ -986,6 +987,8 @@ def run_wxkey_subprocess_capture(
         raise wcdb_tool.CaptureTimeoutError(err_msg)
     if err_code == "PERMISSION_DENIED":
         raise PermissionError(err_msg)
+    if err_code == "SHADOW_PREPARE_TIMEOUT":
+        raise ShadowPrepareTimeout(err_msg)
     raise RuntimeError(err_msg)
 
 
@@ -3499,7 +3502,7 @@ def setup_key_and_sync(
                     status_file,
                     "error",
                     str(exc),
-                    {"error_code": "WXKEY_SETUP_FAILED"},
+                    {"error_code": getattr(exc, "error_code", "") or "WXKEY_SETUP_FAILED"},
                 )
                 raise
 

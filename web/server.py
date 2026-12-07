@@ -82,7 +82,7 @@ from modules.account_manager import (
     resolve_default_decrypted_dir,
     resolve_default_exports_dir,
 )
-from modules.ai_service import AIService
+from modules.ai_service import AINotConfiguredError, AIService
 from modules.analytics_engine import AnalyticsEngine
 from modules.crm_profiler import CRMProfiler
 from modules.data_paths import default_app_support_dir, read_env_state, workbench_port
@@ -1301,6 +1301,14 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def _send_ai_failure(self, exc: BaseException) -> None:
+        """AI 接口调用失败：没配密钥给明确指引（AI_NOT_CONFIGURED），其余照旧按 502 走通用文案。"""
+        if isinstance(exc, AINotConfiguredError):
+            LOGGER.info("AI 接口未配置: %s", exc)
+            self._send_json({"code": "AI_NOT_CONFIGURED"}, HTTPStatus.PRECONDITION_FAILED)
+            return
+        self._send_json({"error": str(exc)}, 502)
 
     def _is_api_request(self):
         return bool(getattr(self, "path", "") and self._request_parts()[0].startswith("/api/"))
@@ -2647,7 +2655,7 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
                 res = api.ai_service.test_connection(pub)
                 self._send_json(res)
             except Exception as e:
-                self._send_json({"error": str(e)}, 502)
+                self._send_ai_failure(e)
             return
 
         if path == "/api/ai/group_summary":
@@ -2667,7 +2675,7 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._send_json({"error": str(e)}, 400)
             except Exception as e:
-                self._send_json({"error": str(e)}, 502)
+                self._send_ai_failure(e)
             return
 
         if path == "/api/ai/silent_scan":
@@ -2683,7 +2691,7 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             except PermissionError as e:
                 self._send_json({"error": str(e)}, 403)
             except Exception as e:
-                self._send_json({"error": str(e)}, 502)
+                self._send_ai_failure(e)
             return
 
         if path == "/api/ai/parse_message":
@@ -2703,7 +2711,7 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._send_json({"error": str(e)}, 400)
             except Exception as e:
-                self._send_json({"error": str(e)}, 502)
+                self._send_ai_failure(e)
             return
 
         if path == "/api/ai/footprint_summary":
@@ -2718,7 +2726,7 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             except PermissionError as e:
                 self._send_json({"error": str(e)}, 403)
             except Exception as e:
-                self._send_json({"error": str(e)}, 502)
+                self._send_ai_failure(e)
             return
 
         if path == "/api/agent/ask":
@@ -2739,7 +2747,7 @@ class WeChatRequestHandler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._send_json({"error": str(e)}, 400)
             except Exception as e:
-                self._send_json({"error": str(e)}, 502)
+                self._send_ai_failure(e)
             return
 
         if path == "/api/agent/delete_thread":

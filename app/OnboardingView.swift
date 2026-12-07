@@ -774,6 +774,9 @@ final class OnboardingViewController: NSObject {
                 "1. 如果微信窗口自动进入聊天界面，等几秒就会自动完成，无需点击；\n\n" +
                 "2. 如果停在登录页（有绿色「进入微信」按钮），现在直接点一下「进入微信」即可（若头像不是当前微信号，先点下方「切换账号」）；\n\n" +
                 "3. 放心：本工具只读取你自己电脑上的聊天记录，不会修改、上传或删除任何数据。"
+            if km.shadowActivationMissed {
+                body.stringValue = "⌘ 没看到新的微信窗口？它可能在别的窗口后面：按住 ⌘ 再按 Tab，选第二个「微信」图标；或点下方按钮把它拉到最前。\n\n" + body.stringValue
+            }
             return
         }
 
@@ -803,6 +806,9 @@ final class OnboardingViewController: NSObject {
                 "1. 找到屏幕最前面的微信窗口（没看到可点下方按钮拉到最前），直接点一下里面的绿色按钮「进入微信」；\n\n" +
                 "2. 如果头像不对，先点窗口下方「切换账号」选对微信号；若手机微信弹出确认提示，在手机上点一下「确认登录」；\n\n" +
                 "3. 点完就不用管了，连上后会自动进入下一步。我们只读取本地聊天记录，不会动你的任何数据。"
+            if km.shadowActivationMissed {
+                body.stringValue = "⌘ 没看到新的微信窗口？它可能在别的窗口后面：按住 ⌘ 再按 Tab，选第二个「微信」图标；或点下方按钮把它拉到最前。\n\n" + body.stringValue
+            }
             return
         }
 
@@ -881,10 +887,19 @@ final class OnboardingViewController: NSObject {
             card.layer?.backgroundColor = NSColor(calibratedRed: 0.94, green: 0.975, blue: 1.0, alpha: 1.0).cgColor
             card.layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.45).cgColor
             head.textColor = NSColor(calibratedRed: 0.08, green: 0.35, blue: 0.72, alpha: 1.0)
-            head.stringValue = "正在打开微信确认窗口（约 5～10 秒）…"
-            body.stringValue =
-                "\(HumanFriendlyError.sanitizeCopy(msg))\n\n" +
-                "• 只读取你自己电脑上的聊天记录，不会修改、上传或删除任何数据。"
+            let km = stateMachine.keyMachine
+            if km.isPreparingSlow() {
+                head.stringValue = "临时微信窗口准备得比平时慢（已等 \(km.preparingElapsedSeconds()) 秒）…"
+                body.stringValue =
+                    "\(HumanFriendlyError.sanitizeCopy(msg))\n\n" +
+                    "• 你的微信被暂时关掉了，这一步结束后会自动重新打开，不用自己去开。\n" +
+                    "• 最长约 2 分钟，超时会自动停下并告诉你原因，请先别关本软件。"
+            } else {
+                head.stringValue = "正在打开微信确认窗口（约 5～10 秒）…"
+                body.stringValue =
+                    "\(HumanFriendlyError.sanitizeCopy(msg))\n\n" +
+                    "• 只读取你自己电脑上的聊天记录，不会修改、上传或删除任何数据。"
+            }
 
         case .waitingRelogin(let rem, let total, _):
             spinner.stopAnimation(nil)

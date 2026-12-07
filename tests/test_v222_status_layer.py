@@ -640,7 +640,7 @@ class TestV222P2OverlayCheckpointsAndDiagnosticExport(unittest.TestCase):
             config_path=cfg_path,
             user_home=str(fake_home),
             health_override={
-                "version": "2.2.2",
+                "version": "2.2.3",
                 "data_root": str(data_root),
                 "active_account": {
                     "wxid": "wxid_realuser8888_12ab",

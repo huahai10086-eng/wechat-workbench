@@ -1522,6 +1522,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         _ = activated
     }
 
+    /// F6：拉到最前 1.5 秒后核对临时微信是否真成了活动窗口；没成就让向导显示 ⌘Tab 兜底提示。
+    func scheduleShadowActivationCheck(pid: Int?, appPath: String?) {
+        if ProcessInfo.processInfo.environment["WECHAT_KEY_OFFLINE_ONLY"] == "1" {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + KeyWizardStateMachine.shadowActivationCheckDelay) { [weak self] in
+            guard let self = self else { return }
+            var isActive = false
+            if let p = pid, p > 0, let running = NSRunningApplication(processIdentifier: pid_t(p)) {
+                isActive = running.isActive
+            }
+            if !isActive, let rawPath = appPath, !rawPath.isEmpty {
+                let targetURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+                isActive = NSWorkspace.shared.runningApplications.contains(where: {
+                    $0.bundleURL?.standardizedFileURL == targetURL && $0.isActive
+                })
+            }
+            self.onboardingState.keyMachine.markShadowActivationResult(isActive: isActive)
+            self.onboardingController.render(forceRebuildBody: false)
+        }
+    }
+
     func startStatusPolling(fileURL: URL) {
         stopStatusPolling()
         self.activeStatusFileURL = fileURL
@@ -1540,6 +1562,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 if milestone != self.lastShadowActivateKey {
                     self.lastShadowActivateKey = milestone
                     self.bringShadowWeChatToFront(pid: km.activeShadowPid, appPath: km.activeShadowAppPath)
+                    self.scheduleShadowActivationCheck(pid: km.activeShadowPid, appPath: km.activeShadowAppPath)
                 }
             }
             self.onboardingController.render(forceRebuildBody: false)

@@ -53,7 +53,7 @@ export function installHealthMock(raw: string): void {
     const anyWarn = f2 || keyWarn;
     const hm = state.lastSync.slice(11, 16);
     return {
-      version: '2.2.2',
+      version: '2.2.3',
       summary: {
         state: unknown ? 'unknown' : anyRed ? 'error' : anyWarn ? 'warn' : 'ok',
         title: unknown ? '正在检测…' : anyRed ? '有 1 项需要处理' : `已就绪 · 数据更新 ${hm}`,

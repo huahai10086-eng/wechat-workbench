@@ -43,6 +43,7 @@ export const KNOWN_ERROR_CODES = new Set<string>([
   'SETUP_42_FAILED',
   'APP_LOCKED',
   'AI_DISABLED',
+  'AI_NOT_CONFIGURED',
   'AUTH_FAILED',
   'GENERAL_RETRYABLE',
   'INVALID_ARGUMENT',
@@ -119,6 +120,23 @@ export interface UserFacingError {
   title: string;
   actions: HealthAction[];
   known: boolean;
+  /** 后端错误码（仅已知 code 才带）。 */
+  code?: string;
+  /** 补充说明（仅已知 code、且通过安全检查才带）。 */
+  detail?: string;
+}
+
+/**
+ * 补充说明比标题宽松：允许出现产品名（如 Workbuddy/Claude），但同样必须含中文、≤80 字、
+ * 不含异常/路径/代码痕迹。
+ */
+export function isSafeUserDetail(text: unknown): text is string {
+  if (typeof text !== 'string') return false;
+  const s = text.trim();
+  if (!s || s.length > 80) return false;
+  if (!/[一-鿿]/.test(s)) return false;
+  if (RAW_TOKENS.test(s)) return false;
+  return true;
 }
 
 /** 解析 4xx/5xx 响应体为可上屏的错误。 */
@@ -128,7 +146,8 @@ export function explainErrorBody(body: unknown): UserFacingError {
     const e = envelope as Record<string, unknown>;
     const code = String(e.code || '').trim().toUpperCase();
     if (code && KNOWN_ERROR_CODES.has(code) && isSafeUserText(e.title)) {
-      return { title: e.title.trim(), actions: normalizeActions(e.actions), known: true };
+      const detail = isSafeUserDetail(e.detail) ? e.detail.trim() : undefined;
+      return { title: e.title.trim(), actions: normalizeActions(e.actions), known: true, code, detail };
     }
     return { title: GENERIC_ERROR_TITLE, actions: GENERIC_ERROR_ACTIONS, known: false };
   }

@@ -74,8 +74,10 @@ _WIZARD_PHASES = {
     "preparing", "checking", "starting", "capturing", "waiting", "waiting_for_login",
     "waiting_enter_wechat", "waiting_relogin", "launching", "verifying", "saving", "syncing",
     "scanning", "captured_syncing",
+    "staging_shadow", "cloning_shadow_home", "cleaning_shadow",
     "done", "error", "timeout", "canceled",
 }
+_WXKEY_PROFILES = {"wxkey_41", "wxkey_42"}
 
 
 def mask_keep_4_2(token: str) -> str:
@@ -231,7 +233,10 @@ def _safe_wizard_event(event: dict) -> dict:
     code = event.get("code") or event.get("error_code")
     if isinstance(code, str) and normalize_error_code(code) in KNOWN_ERROR_CODES:
         safe["code"] = normalize_error_code(code)
-    for key in ("timestamp", "deadline_epoch", "remaining_seconds", "candidates_count", "verified_dbs_count", "rollback_confirmed"):
+    profile = event.get("wxkey_profile")
+    if isinstance(profile, str) and profile in _WXKEY_PROFILES:
+        safe["wxkey_profile"] = profile
+    for key in ("timestamp", "deadline_epoch", "remaining_seconds", "candidates_count", "verified_dbs_count", "rollback_confirmed", "elapsed_seconds", "shadow_pid", "needs_manual_enter_click"):
         value = event.get(key)
         if type(value) in (int, float, bool):
             safe[key] = value

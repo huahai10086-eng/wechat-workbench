@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import Optional
 
 APP_SUPPORT_FOLDER_NAME = "微信数据工作台"
-WORKBENCH_VERSION = "2.2.2"
-WORKBENCH_BUILD = "6"
+WORKBENCH_VERSION = "2.2.3"
+WORKBENCH_BUILD = "7"
 BUNDLED_RUNTIME_MARKER = ".bundled_app_runtime"
 DATA_POINTER_FILENAME = "data_root_pointer.json"
 ENV_STATE_FILENAME = "env.json"

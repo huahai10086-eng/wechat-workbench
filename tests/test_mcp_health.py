@@ -25,7 +25,7 @@ def test_health_uses_status_provider_and_returns_redacted_contract(server, monke
     nickname = "合成测试账号"
     phone = "13800000000"
     collect = Mock(return_value={
-        "version": "2.2.2",
+        "version": "2.2.3",
         "data_root": "/Users/private/example",
         "service": {"state": "ok", "checked_at": checked_at, "port": 28766, "pid": 42},
         "wechat": {

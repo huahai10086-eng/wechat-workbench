@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -33,6 +34,22 @@ SKIP_APP_DATA_DIRS: Set[str] = {"log", "radium", "crashinfo", "xplugin", "xplaye
 SKIP_TOP_DOCS_DIRS: Set[str] = {"log"}
 
 LS_ASN_PATTERN = re.compile(r"ASN:(0x[0-9a-fA-F]+-0x[0-9a-fA-F]+)")
+
+# Data/Library 里不需要带进影子的目录：缓存/日志，以及微信 3.x 遗留的整套聊天与媒体库
+# （Application Support/com.tencent.xinWeChat/2.0b4.0.9 这类版本目录，老用户可达几十 GB、几十万个文件，
+# 整目录克隆会让「准备临时微信」卡几分钟甚至超时；4.x 登录态不在这里）。
+SKIP_LIBRARY_DIRS: Set[str] = {"Caches", "Logs"}
+LEGACY_3X_VERSION_DIR = re.compile(r"^\d+\.\d+b\d+(\.\d+)*$")
+
+# 克隆影子数据目录的总时限（秒）。超过即判定为「准备临时微信太慢」，立即停下、清理并重新打开官方微信，
+# 不让用户对着「约 5～10 秒」的转圈干等几分钟。
+DEFAULT_SHADOW_CLONE_BUDGET_SECONDS = 120.0
+
+
+class ShadowPrepareTimeout(RuntimeError):
+    """准备临时微信（复制应用 / 克隆数据目录）超出时限。"""
+
+    error_code = "SHADOW_PREPARE_TIMEOUT"
 
 
 def is_offline_only() -> bool:
@@ -119,17 +136,88 @@ def shadow_home_env(shadow_home: Optional[Path]) -> Dict[str, str]:
     }
 
 
+class _CloneProgress:
+    """克隆进度与时限：每处理一项计数，按节流回调上报；超出总时限抛 ShadowPrepareTimeout。"""
+
+    def __init__(
+        self,
+        on_progress: Optional[Callable[[int, float], None]] = None,
+        budget_seconds: Optional[float] = None,
+        clock: Callable[[], float] = time.monotonic,
+        report_interval: float = 2.0,
+    ) -> None:
+        self.on_progress = on_progress
+        self.budget_seconds = budget_seconds
+        self.clock = clock
+        self.report_interval = report_interval
+        self.started = clock()
+        self.items = 0
+        self.skipped: List[str] = []
+        self._last_report = self.started
+
+    def elapsed(self) -> float:
+        return max(0.0, self.clock() - self.started)
+
+    def check_deadline(self) -> None:
+        if self.budget_seconds is not None and self.elapsed() > self.budget_seconds:
+            raise ShadowPrepareTimeout(
+                f"准备临时微信超过 {int(self.budget_seconds)} 秒还没完成（电脑上的微信数据比较多），"
+                "已自动停下、清理临时文件并重新打开你的微信。"
+            )
+
+    def tick(self) -> None:
+        self.items += 1
+        now = self.clock()
+        if self.on_progress is not None and (now - self._last_report) >= self.report_interval:
+            self._last_report = now
+            try:
+                self.on_progress(self.items, self.elapsed())
+            except Exception:
+                pass
+        self.check_deadline()
+
+
 def _clone_single_entry(
     src: Path,
     dst_dir: Path,
     cmd_runner: Callable[[List[str]], subprocess.CompletedProcess],
+    strict: bool = True,
+    progress: Optional[_CloneProgress] = None,
 ) -> None:
+    """APFS 写时复制单个条目。
+
+    strict=True（目标账号库与登录配置）：克隆失败回退普通复制，仍失败或超时即报错。
+    strict=False（Data/Library、SystemData 等登录辅助状态）：只做写时复制；目录克隆失败或单条命令超时就跳过，
+    绝不回退成整目录真实复制（老用户这里可能有几十 GB，真实复制会卡死且吃光磁盘）。
+    """
     dst_arg = str(dst_dir) + os.sep
-    cp_cow = cmd_runner(["/bin/cp", "-c", "-pR", str(src), dst_arg])
+    try:
+        cp_cow = cmd_runner(["/bin/cp", "-c", "-pR", str(src), dst_arg])
+    except subprocess.TimeoutExpired:
+        if not strict:
+            if progress is not None:
+                progress.skipped.append(src.name)
+            return
+        raise ShadowPrepareTimeout(f"复制微信数据条目 {src.name} 超时，已自动停下并重新打开你的微信。")
     if cp_cow.returncode == 0:
         return
-    cp_fallback = cmd_runner(["/bin/cp", "-pR", str(src), dst_arg])
+    if not strict and src.is_dir():
+        if progress is not None:
+            progress.skipped.append(src.name)
+        return
+    try:
+        cp_fallback = cmd_runner(["/bin/cp", "-pR", str(src), dst_arg])
+    except subprocess.TimeoutExpired:
+        if not strict:
+            if progress is not None:
+                progress.skipped.append(src.name)
+            return
+        raise ShadowPrepareTimeout(f"复制微信数据条目 {src.name} 超时，已自动停下并重新打开你的微信。")
     if cp_fallback.returncode != 0:
+        if not strict:
+            if progress is not None:
+                progress.skipped.append(src.name)
+            return
         err = (cp_fallback.stderr or cp_cow.stderr or "复制失败").strip()
         raise RuntimeError(f"克隆数据条目失败 ({src.name}): {err}")
 
@@ -139,6 +227,7 @@ def clone_container_documents(
     dst_docs: Path,
     target_account_name: str = "",
     cmd_runner: Callable[[List[str]], subprocess.CompletedProcess] = default_cmd_runner,
+    progress: Optional[_CloneProgress] = None,
 ) -> None:
     """按需克隆容器 Data/Documents，仅保留目标账号与全局登录配置，跳过其他账号及媒体/缓存/日志大目录。"""
     src_docs = Path(src_docs)
@@ -196,9 +285,50 @@ def clone_container_documents(
                 if sub_skip is not None:
                     _walk_clone(entry, cur_dst / entry.name, sub_skip)
                     continue
-            _clone_single_entry(entry, cur_dst, cmd_runner)
+            _clone_single_entry(entry, cur_dst, cmd_runner, strict=True, progress=progress)
+            if progress is not None:
+                progress.tick()
 
     _walk_clone(src_docs, dst_docs, set())
+
+
+def _clone_library_tree(
+    lib_src: Path,
+    lib_dst: Path,
+    cmd_runner: Callable[[List[str]], subprocess.CompletedProcess],
+    progress: Optional[_CloneProgress],
+) -> None:
+    """克隆 Data/Library 登录辅助状态：跳过缓存/日志与微信 3.x 遗留聊天库，失败条目跳过不报错。"""
+    lib_dst.mkdir(parents=True, exist_ok=True)
+    os.chmod(lib_dst, 0o700)
+    for entry in sorted(lib_src.iterdir(), key=lambda p: p.name):
+        if entry.name in SKIP_LIBRARY_DIRS:
+            continue
+        if entry.name == "Application Support" and entry.is_dir() and not entry.is_symlink():
+            as_dst = lib_dst / entry.name
+            as_dst.mkdir(parents=True, exist_ok=True)
+            os.chmod(as_dst, 0o700)
+            for as_entry in sorted(entry.iterdir(), key=lambda p: p.name):
+                if as_entry.name == "com.tencent.xinWeChat" and as_entry.is_dir() and not as_entry.is_symlink():
+                    wx_dst = as_dst / as_entry.name
+                    wx_dst.mkdir(parents=True, exist_ok=True)
+                    os.chmod(wx_dst, 0o700)
+                    for wx_entry in sorted(as_entry.iterdir(), key=lambda p: p.name):
+                        if wx_entry.is_dir() and LEGACY_3X_VERSION_DIR.match(wx_entry.name):
+                            if progress is not None:
+                                progress.skipped.append(f"legacy3x:{wx_entry.name}")
+                            continue
+                        _clone_single_entry(wx_entry, wx_dst, cmd_runner, strict=False, progress=progress)
+                        if progress is not None:
+                            progress.tick()
+                    continue
+                _clone_single_entry(as_entry, as_dst, cmd_runner, strict=False, progress=progress)
+                if progress is not None:
+                    progress.tick()
+            continue
+        _clone_single_entry(entry, lib_dst, cmd_runner, strict=False, progress=progress)
+        if progress is not None:
+            progress.tick()
 
 
 def prepare_shadow_home(
@@ -206,6 +336,9 @@ def prepare_shadow_home(
     shadow_root: Path,
     force_clone: bool = False,
     cmd_runner: Callable[[List[str]], subprocess.CompletedProcess] = default_cmd_runner,
+    on_progress: Optional[Callable[[int, float], None]] = None,
+    budget_seconds: Optional[float] = DEFAULT_SHADOW_CLONE_BUDGET_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
 ) -> Optional[Path]:
     """构建隔离的 WeChat-shadow-home，包含 APFS 写时复制的数据目录与 Documents 软链。"""
     docs = container_documents_for_account_root(account_root)
@@ -230,12 +363,14 @@ def prepare_shadow_home(
     dst_docs.mkdir(parents=True, exist_ok=True)
     os.chmod(shadow_home, 0o700)
 
+    progress = _CloneProgress(on_progress=on_progress, budget_seconds=budget_seconds, clock=clock)
     try:
         clone_container_documents(
             docs,
             dst_docs,
             target_account_name=Path(account_root).name,
             cmd_runner=cmd_runner,
+            progress=progress,
         )
         docs_link = shadow_home / "Documents"
         os.symlink(str(CONTAINER_REL_DOCUMENTS), str(docs_link))
@@ -246,16 +381,11 @@ def prepare_shadow_home(
         data_dst = dst_docs.parent
         lib_src = data_src / "Library"
         if lib_src.is_dir() and not lib_src.is_symlink():
-            lib_dst = data_dst / "Library"
-            lib_dst.mkdir(parents=True, exist_ok=True)
-            os.chmod(lib_dst, 0o700)
-            for entry in sorted(lib_src.iterdir(), key=lambda p: p.name):
-                if entry.name in ("Caches", "Logs"):
-                    continue
-                _clone_single_entry(entry, lib_dst, cmd_runner)
+            _clone_library_tree(lib_src, data_dst / "Library", cmd_runner, progress)
         sysdata_src = data_src / "SystemData"
         if sysdata_src.exists() and not sysdata_src.is_symlink():
-            _clone_single_entry(sysdata_src, data_dst, cmd_runner)
+            _clone_single_entry(sysdata_src, data_dst, cmd_runner, strict=False, progress=progress)
+            progress.tick()
     except BaseException:
         shutil.rmtree(shadow_home, ignore_errors=True)
         raise
@@ -451,7 +581,9 @@ class WxkeyShadowStateMachine:
         stop_official_wechat: Optional[Callable[[], bool]] = None,
         reopen_official_wechat: Optional[Callable[[], None]] = None,
         on_phase: Optional[Callable[[str, str], None]] = None,
+        clone_budget_seconds: Optional[float] = DEFAULT_SHADOW_CLONE_BUDGET_SECONDS,
     ) -> None:
+        self.clone_budget_seconds = clone_budget_seconds
         self.source_app_path = Path(source_app_path)
         self.account_root = Path(account_root)
         self.shadow_root = Path(shadow_root)
@@ -485,9 +617,9 @@ class WxkeyShadowStateMachine:
         self._transition("cleaning_stale_shadow", "正在清理历史残留的临时隔离目录…")
         remove_shadow_artifacts(safe_root)
 
+        # 官方微信只在「应用副本已备好、要克隆数据目录前」才关：复制+重签名 WeChat.app 可能要几十秒，
+        # 这段时间不该让用户的微信已经消失。
         had_running = False
-        if self.stop_official_wechat is not None:
-            had_running = bool(self.stop_official_wechat())
 
         shadow_app: Optional[Path] = None
         shadow_home: Optional[Path] = None
@@ -516,15 +648,28 @@ class WxkeyShadowStateMachine:
                 cmd_runner=self.cmd_runner,
             )
 
+            if self.stop_official_wechat is not None:
+                had_running = bool(self.stop_official_wechat())
+
             self._transition(
                 "cloning_shadow_home",
                 "正在通过 APFS 写时复制克隆轻量数据库目录（跳过媒体与缓存，原容器全程只读）…",
             )
+
+            def _clone_progress(items: int, elapsed: float) -> None:
+                if self.on_phase is not None:
+                    self.on_phase(
+                        "cloning_shadow_home",
+                        f"正在准备临时微信的数据（已处理 {items} 项，已用 {int(elapsed)} 秒）…你的微信结束后会自动重新打开。",
+                    )
+
             shadow_home = prepare_shadow_home(
                 account_root=self.account_root,
                 shadow_root=safe_root,
                 force_clone=self.require_shadow_home,
                 cmd_runner=self.cmd_runner,
+                on_progress=_clone_progress,
+                budget_seconds=self.clone_budget_seconds,
             )
 
             self._transition("capturing_keys")
@@ -544,12 +689,18 @@ class WxkeyShadowStateMachine:
                 ok_after, detail_after = self.official_checker(self.source_app_path)
                 if not ok_after:
                     raise RuntimeError(f"原版微信签名复核异常: {detail_after}")
-                if had_running and self.reopen_official_wechat is not None:
-                    self.reopen_official_wechat()
                 self._transition("cleaned_verified")
             except BaseException as c_exc:
                 self._transition("cleanup_failed")
                 cleanup_error = c_exc
+            finally:
+                # 回滚硬约束：只要本次关过官方微信，无论清理是否顺利都要重新打开它，绝不让用户的微信消失。
+                if had_running and self.reopen_official_wechat is not None:
+                    try:
+                        self.reopen_official_wechat()
+                        self.history.append("official_reopened")
+                    except Exception:
+                        self.history.append("official_reopen_failed")
 
         if cleanup_error is not None:
             raise RuntimeError(f"清理临时影子环境时发生异常: {cleanup_error}") from cleanup_error

@@ -520,9 +520,17 @@ describe('微信数据工作台前端核心交互测试', () => {
     expect(nav).toHaveClass('is-compact');
 
     // 展开左侧导航栏 -> 记住到 localStorage
+    const panelLayoutKey = 'react-resizable-panels:wx-workbench-4col-v2';
     await user.click(screen.getByRole('button', { name: '展开导航侧栏' }));
     expect(nav).not.toHaveClass('is-compact');
     expect(localStorage.getItem('wx_workbench_nav_compact_v2')).toBe('0');
+    // 分栏宽度是防抖（约 100ms）后才落盘的；等新宽度真正写进去再卸载，
+    // 否则满载并行跑测试时会用旧的窄宽度重挂载，被 onResize 判回紧凑态（偶发失败）。
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem(panelLayoutKey) || '{}') as Record<string, { layout?: number[] }>;
+      const navSizes = Object.values(saved).map((entry) => entry?.layout?.[0] ?? 0);
+      expect(navSizes.some((size) => size >= 14)).toBe(true);
+    });
 
     // 卸载并重新挂载 App，验证宽度/展开偏好自动恢复
     unmount();

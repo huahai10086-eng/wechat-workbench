@@ -45,7 +45,7 @@ def test_diagnostic_endpoint_safely_exports_the_current_snapshot(tmp_path, setti
     ))
     api, request = http(root)
     monkeypatch.setattr(api, "build_health_payload", lambda **_: {
-        "data_root": str(root), "version": "2.2.2", "service": {"port": 45765},
+        "data_root": str(root), "version": "2.2.3", "service": {"port": 45765},
         "active_account": {"wxid": wxid, "alias": "custom_wechat_88", "phone": int(phone)},
     })
 

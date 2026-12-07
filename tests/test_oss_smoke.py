@@ -178,8 +178,20 @@ class TestOpenSourceSnapshotSmoke(unittest.TestCase):
             "MIT",
         ):
             self.assertIn(required_phrase, readme, f"README 缺少关键要素: {required_phrase}")
-        for jargon in ("SIP", "影子副本", "重签", "lldb", "SQLCipher", "HMAC", "PBKDF2", "csrutil"):
+        for jargon in ("影子副本", "重签", "lldb", "SQLCipher", "HMAC", "PBKDF2", "csrutil"):
             self.assertNotIn(jargon, readme, f"README 面向普通用户，不应出现技术术语: {jargon}")
+        # SIP：正文只允许以“默认不用关 / 这不是关”的口径出现；关 SIP 的老办法只能放在折叠的「旧版本兜底」里，并写明默认不需要。
+        self.assertIn("默认不用关 SIP", readme)
+        legacy_start = readme.find("<summary>旧版本兜底（一般用不到）</summary>")
+        self.assertGreater(legacy_start, 0, "关 SIP 说明必须收进「旧版本兜底（一般用不到）」折叠段")
+        legacy_end = readme.find("</details>", legacy_start)
+        self.assertGreater(legacy_end, legacy_start)
+        self.assertIn("默认不需要关 SIP", readme[legacy_start:legacy_end])
+        outside = readme[:legacy_start] + readme[legacy_end:]
+        idx = outside.find("SIP")
+        while idx != -1:
+            self.assertIn(outside[max(0, idx - 4):idx], ("不用关 ", "不是关 "), "README 正文提到 SIP 只能是“不用关/不是关”")
+            idx = outside.find("SIP", idx + 3)
 
 
 if __name__ == "__main__":

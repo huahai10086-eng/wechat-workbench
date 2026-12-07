@@ -8,7 +8,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { apiGet, apiPost, errorTitle } from '../api/client';
+import { apiGet, apiPost, errorMessage } from '../api/client';
 import { ResizeHandle } from '../components/ui/ResizeHandle';
 import { EmptyState } from '../components/ui/StateViews';
 import { useWorkbench } from '../context/WorkbenchContext';
@@ -107,7 +107,7 @@ export const AgentPage: React.FC = () => {
     const q = (promptOverride ?? question).trim();
     if (!q || asking) return;
     if (!settings.aiEnabled) {
-      showToast('AI 功能默认关闭，请先在【设置 → AI 设置】中开启总开关');
+      showToast('AI 问答需要在设置里填你自己的 AI 接口并打开总开关；也可以用 Workbuddy/Claude 等 Agent 通过本机接口直接读取');
       return;
     }
 
@@ -130,7 +130,7 @@ export const AgentPage: React.FC = () => {
         ...prev,
         {
           role: 'assistant',
-          content: errorTitle(err, '这次提问没完成，稍后再试一次'),
+          content: errorMessage(err, '这次提问没完成，稍后再试一次'),
         },
       ]);
     } finally {

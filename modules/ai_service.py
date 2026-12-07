@@ -103,6 +103,12 @@ def resolve_secret_ref(ref_or_env: str) -> str:
     return ""
 
 
+class AINotConfiguredError(RuntimeError):
+    """本机没有可用的 AI 接口密钥（朋友的电脑通常没有）。前端按 AI_NOT_CONFIGURED 给出明确指引，不报“出了点问题”。"""
+
+    error_code = "AI_NOT_CONFIGURED"
+
+
 class AIService:
     """工作台 AI 能力引擎（群聊总结、沉默联系人见解、AI 问答 Agent、消息深度解析、AI 足迹）"""
 
@@ -154,9 +160,9 @@ class AIService:
 
         base_url, sub2api_url, model, api_key = self._resolve_config(settings)
         if not base_url or not model:
-            raise RuntimeError("请先在【设置 → AI 设置】中填写接口地址与模型名称")
+            raise AINotConfiguredError("请先在【设置 → AI 设置】中填写接口地址与模型名称")
         if not api_key:
-            raise RuntimeError("未能读取 AI 接口凭据，请配置 env:OPENAI_API_KEY 或本机钥匙串服务引用")
+            raise AINotConfiguredError("没有可用的 AI 接口密钥：请在【设置 → AI 设置】里填你自己的 AI 接口（如 env:OPENAI_API_KEY）")
 
         candidate_urls = [base_url]
         if DEFAULT_ROOT_BASE and base_url == DEFAULT_ROOT_BASE and sub2api_url and sub2api_url not in candidate_urls:

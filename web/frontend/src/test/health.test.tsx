@@ -2,7 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
-import { ApiError, apiGet } from '../api/client';
+import { ApiError, apiGet, apiPost, errorMessage } from '../api/client';
 import { GENERIC_ERROR_TITLE, explainErrorBody, isSafeUserText } from '../api/errors';
 import type { HealthResponse } from '../types/health';
 
@@ -17,7 +17,7 @@ const isoAt = (h: number, m: number) => {
 function baseHealth(): HealthResponse {
   const t = isoAt(12, 34);
   return {
-    version: '2.2.2',
+    version: '2.2.3',
     summary: { state: 'ok', title: '已就绪 · 数据更新 12:34', updated_at: t },
     service: { state: 'ok', checked_at: t, port: 28765, pid: 1 },
     wechat: {
@@ -114,6 +114,35 @@ describe('统一错误展示', () => {
     expect(explainErrorBody({ error: '密码不正确' }).title).toBe('密码不正确');
     expect(isSafeUserText('undefined')).toBe(false);
     expect(isSafeUserText('null 值')).toBe(false);
+  });
+
+  it('没配 AI 密钥：AI 问答给出“填自己的接口 / 用 Agent 读本机接口”的明确指引，不报“出了点问题”', async () => {
+    const body = {
+      error: {
+        code: 'AI_NOT_CONFIGURED',
+        title: 'AI 问答需要在设置里填你自己的 AI 接口',
+        detail: '也可以用 Workbuddy/Claude 等 Agent 通过本机接口直接读取',
+        actions: [],
+      },
+    };
+    const r = explainErrorBody(body);
+    expect(r.known).toBe(true);
+    expect(r.code).toBe('AI_NOT_CONFIGURED');
+    expect(r.title).toBe('AI 问答需要在设置里填你自己的 AI 接口');
+    expect(r.detail).toBe('也可以用 Workbuddy/Claude 等 Agent 通过本机接口直接读取');
+    // 补充说明同样挡掉异常原文
+    expect(
+      explainErrorBody({ error: { ...body.error, detail: 'RuntimeError: keychain /Users/x 读取失败' } }).detail,
+    ).toBeUndefined();
+
+    installFetch(baseHealth(), {
+      '/api/agent/ask': () => new Response(JSON.stringify(body), { status: 412 }),
+    });
+    const err = await apiPost('/api/agent/ask', { question: '最近谁找过我' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    const msg = errorMessage(err, '这次提问没完成，稍后再试一次');
+    expect(msg).toBe('AI 问答需要在设置里填你自己的 AI 接口\n也可以用 Workbuddy/Claude 等 Agent 通过本机接口直接读取');
+    expect(msg).not.toContain(GENERIC_ERROR_TITLE);
   });
 
   it('接口 500 / 非 JSON 时 ApiError 的 message 不含 code 与原文', async () => {

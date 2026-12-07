@@ -25,8 +25,18 @@ export class ApiError extends Error {
   title: string;
   actions: HealthAction[];
   known: boolean;
+  code: string;
+  detail: string;
 
-  constructor(title: string, status: number, actions: HealthAction[] = [], known = true, locked = false) {
+  constructor(
+    title: string,
+    status: number,
+    actions: HealthAction[] = [],
+    known = true,
+    locked = false,
+    code = '',
+    detail = '',
+  ) {
     super(title);
     this.name = 'ApiError';
     this.status = status;
@@ -34,6 +44,8 @@ export class ApiError extends Error {
     this.title = title;
     this.actions = actions;
     this.known = known;
+    this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -44,6 +56,12 @@ export function errorTitle(err: unknown, fallback = GENERIC_ERROR_TITLE): string
 }
 
 /** 任意错误 → 能给用户点的按钮（来自后端 error.actions）。 */
+/** 标题 + 补充说明（有的话另起一行），给需要把话说全的地方用（如 AI 问答气泡）。 */
+export function errorMessage(err: unknown, fallback = GENERIC_ERROR_TITLE): string {
+  if (err instanceof ApiError) return err.detail ? `${err.title}\n${err.detail}` : err.title;
+  return fallback || GENERIC_ERROR_TITLE;
+}
+
 export function errorActions(err: unknown): HealthAction[] {
   if (err instanceof ApiError) return err.actions;
   return [];
@@ -91,7 +109,15 @@ export async function apiRequest<T = Record<string, unknown>>(
       throw new ApiError(GENERIC_ERROR_TITLE, resp.status, GENERIC_ERROR_ACTIONS, false);
     }
     const explained = explainErrorBody(parsed);
-    throw new ApiError(explained.title, resp.status, explained.actions, explained.known);
+    throw new ApiError(
+      explained.title,
+      resp.status,
+      explained.actions,
+      explained.known,
+      false,
+      explained.code || '',
+      explained.detail || '',
+    );
   }
 
   return parsed as unknown as T;

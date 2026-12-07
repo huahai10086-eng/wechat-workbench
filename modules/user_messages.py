@@ -44,6 +44,7 @@ KNOWN_ERROR_CODES = frozenset(
         "MACOS_OUTDATED",
         "APP_LOCKED",
         "AI_DISABLED",
+        "AI_NOT_CONFIGURED",
         "GENERAL_RETRYABLE",
         "INVALID_ARGUMENT",
         "NOT_FOUND",
@@ -65,6 +66,7 @@ _CODE_ALIASES: Dict[str, str] = {
     "HMAC_MISMATCH": "SHADOW_KEY_MISMATCH",
     "SIGNATURE_TAMPERED": "SIGNATURE_CHANGED",
     "WXKEY_SETUP_FAILED": "SHADOW_ATTACH_FAILED",
+    "SHADOW_PREPARE_TIMEOUT": "SHADOW_ATTACH_FAILED",
     "SETUP_42_FAILED": "SHADOW_ATTACH_FAILED",
 }
 
@@ -488,6 +490,19 @@ def explain(code: Optional[str], ctx: Optional[Dict[str, Any]] = None) -> Dict[s
             ],
             "why": [
                 "当前 macOS 版本低于最低运行要求（macOS 11.0）。",
+            ],
+        }
+
+    if norm == "AI_NOT_CONFIGURED":
+        return {
+            "code": "AI_NOT_CONFIGURED",
+            "fault_id": "",
+            "level": "warn",
+            "title": "AI 问答需要在设置里填你自己的 AI 接口",
+            "detail": "也可以用 Workbuddy/Claude 等 Agent 通过本机接口直接读取",
+            "actions": [],
+            "why": [
+                "这台电脑上还没有可用的 AI 接口密钥，工作台不会替你调用任何外部 AI。",
             ],
         }
 

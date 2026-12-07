@@ -56,7 +56,7 @@ def settings(tmp_path, monkeypatch):
 
 def shell_env(path, root, changed=False):
     path.write_text(json.dumps({
-        "data_root": str(root), "port": 28765, "version": "2.2.2",
+        "data_root": str(root), "port": 28765, "version": "2.2.3",
         "signing": {"team_id": "TEST", "cdhash": "abcd", "changed_since_last_run": changed},
         "written_at": datetime.now().astimezone().isoformat(),
     }))
@@ -122,7 +122,7 @@ def test_health_fda_contract_through_no_arg_and_http(tmp_path, settings, http, m
         _, request = http(root)
         status, health = request("/api/health")
         assert status == 200
-        assert health["version"] == "2.2.2"
+        assert health["version"] == "2.2.3"
         for name in DIMENSIONS:
             dimension = health[name]
             assert dimension["state"] in {"ok", "warn", "error", "unknown"}
@@ -329,3 +329,34 @@ def test_bind_server_skips_occupied_loopback_port():
         port = occupied.getsockname()[1]
         with server.bind_server(port) as listener:
             assert listener.server_port in range(port + 1, port + 10)
+
+
+def test_ai_without_key_gives_clear_guidance_not_generic_error(tmp_path, settings, http, monkeypatch):
+    """朋友的电脑没有 AI 密钥：AI 问答不能报“出了点问题”，要说清去设置里填自己的接口，或让 Agent 走本机接口。"""
+    from modules import ai_service
+
+    monkeypatch.delenv("WECHAT_AI_RAW_TEST_KEY", raising=False)
+    monkeypatch.delenv("WECHAT_AI_KEY", raising=False)
+    monkeypatch.setattr(ai_service, "resolve_secret_ref", lambda _ref: "")
+    monkeypatch.setattr(ai_service.urllib.request, "urlopen", lambda *a, **k: pytest.fail("不应发起任何外部 AI 请求"))
+
+    api, request = http(tmp_path / "ai-no-key")
+    api.state_store.update_settings({"aiEnabled": True})
+
+    for path, payload in (
+        ("/api/agent/ask", {"question": "最近谁找过我"}),
+        ("/api/ai/test", {}),
+    ):
+        status, body = request(path, "POST", payload)
+        text = json.dumps(body, ensure_ascii=False)
+        assert status == 412, (path, status, body)
+        assert body["error"]["code"] == "AI_NOT_CONFIGURED"
+        assert body["error"]["title"] == "AI 问答需要在设置里填你自己的 AI 接口"
+        assert "Workbuddy/Claude" in body["error"]["detail"] and "本机接口" in body["error"]["detail"]
+        assert "出了点问题" not in text
+        for raw in ("keychain", "RuntimeError", "AINotConfiguredError", "钥匙串", "sub2api"):
+            assert raw not in text
+
+    message = explain("AI_NOT_CONFIGURED")
+    assert "AI_NOT_CONFIGURED" in KNOWN_ERROR_CODES
+    assert message["level"] == "warn" and message["actions"] == []
